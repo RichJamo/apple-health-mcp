@@ -14,7 +14,9 @@ authors = [{ name = "Richard Jamieson" }]
 
 # Runtime dependencies: none yet. The core parser and storage use only
 # Python's standard library (xml, sqlite3). The MCP SDK arrives in Phase 2.
-dependencies = []
+dependencies = [
+    "mcp>=2.3.0",
+]
 
 # Development-only tools, installed by `uv sync` but not shipped to users.
 [dependency-groups]
