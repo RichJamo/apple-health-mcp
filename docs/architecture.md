@@ -9,19 +9,22 @@ A local-first, privacy-conscious Apple Health integration for AI agents, startin
 with Claude Code over the Model Context Protocol (MCP). The first use case is
 personal fitness analysis.
 
-Principles (in priority order for this repo): **security > privacy > correctness >
-clarity > efficiency.** Local-first, minimal external dependencies, no mandatory
-cloud service, user keeps control of their data, modular and testable components.
+This is a learning pilot for one user (see CLAUDE.md): learning MCP and Python
+back-end work comes first, moving fast second, and hardening for other users is
+listed as a known gap rather than built, until the project is offered to anyone else.
+Within that, the order is **correctness > clarity > efficiency.** Local-first,
+minimal external dependencies, no mandatory cloud service, user keeps control of
+their data, modular and testable components.
 
 ## 2. Phases
 
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Manual export → streaming parser → SQLite → analysis/report | done |
-| 2 | SQLite → read-only MCP server → Claude Code | in progress: first tool, `weekly_training` |
+| 2 | SQLite → read-only MCP server → Claude Code | working: first tool, `weekly_training`, answers in Claude Code; more tools next |
 | 3 | Native HealthKit iOS collector (incremental sync) | later |
 | 4 | End-to-end: Watch → iOS app → Mac DB → MCP → agent | later |
-| 5 | Open-source release (docs, CI, licence, sample data) | later |
+| 5 | Open-source release (docs, CI, licence, sample data, hardening review) | later |
 
 Milestone 1: import selected workout data into SQLite and generate a meaningful
 training summary. Milestone 2: query that DB through a working MCP server from
