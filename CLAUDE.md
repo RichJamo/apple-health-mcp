@@ -1,25 +1,38 @@
 # CLAUDE.md — apple-health-mcp
 
 ## What this is
-Local-first, privacy-conscious Apple Health integration for AI agents via MCP.
-Python + SQLite now; a Swift/HealthKit iOS collector later. Also a learning
-project — teach as we build, Rich writes parts; see the learning-platform memory.
+Local-first Apple Health integration for AI agents via MCP. Python + SQLite now;
+a Swift/HealthKit iOS collector later. A learning pilot for one user, Rich: not a
+product for other people yet.
 
-## Priorities
-Security > privacy > correctness > clarity > efficiency. Privacy is first-class
-here because this repo handles sensitive health data. Minimal diffs, minimal
+## Priority: a learning pilot
+Learning comes first: Rich is here to learn MCP (what a server can do, how a
+client connects, how the code makes it work) and Python back-end work. Moving
+fast comes second. Spend effort on teaching those, and on getting things
+working, not on hardening. Teach as we build; Rich writes the parts he picks
+(see the learning-platform memory).
+
+The data is Rich's own Watch and iPhone record, and he is relaxed about it: using
+it in sessions and sending query results to Claude is fine, and a leak would not
+matter much. Two things still hold. Tests use synthetic data only, so they are
+repeatable and anyone can run them. Secrets (keys, tokens) never go into git.
+Other hardening (hostile input, defence in depth, edge cases one user won't meet)
+is listed as a known gap in the PR, not fixed, unless Rich asks. When Rich asks
+for a change that a rule below forbids, rewrite the rule in the same PR rather
+than refusing.
+
+If the project is ever offered to other people, review it for hardening first.
+
+Otherwise: correctness > clarity > efficiency. Minimal diffs, minimal
 dependencies; preserve behaviour unless asked.
 
-## Privacy rules (non-negotiable)
-- Raw Apple Health exports never enter git (already in .gitignore) and never go
-  to an AI provider.
-- Only selected, derived fields reach the database; only query results reach an
-  MCP client / AI. Design queries to minimise disclosure.
-- Never import or log the `Me` block (DOB, sex, blood type) or anything not
-  needed for the task at hand.
-- Tests use synthetic fixtures only — never real health data.
-- export_cda.xml (clinical) and workout-routes (GPS) stay unextracted unless a
-  task explicitly needs them.
+## Data defaults
+- The export and the database stay out of git (already in .gitignore): they are
+  large, and nothing needs them there.
+- Import only what a feature needs. The `Me` block (date of birth, sex, blood
+  type), export_cda.xml (clinical) and workout-routes (GPS) stay out unless a
+  task needs them.
+- Tests use synthetic fixtures only.
 
 ## How rules are enforced (ported from audit-toolkit)
 A rule written only in prose is a suggestion. A rule that must not bend and would
