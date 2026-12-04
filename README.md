@@ -18,8 +18,10 @@ next — see the [roadmap](#roadmap).
 
 - **Streaming import of the whole export.** Apple exports everything as one XML file
   that runs to gigabytes and millions of records. The parser streams it one element
-  at a time and frees memory as it goes: a full 1.9 GB export imports in about 40
-  seconds at about 32 MB peak memory.
+  at a time and frees memory as it goes: a full 2.0 GB export (1,448 workouts and
+  128,119 heart-rate readings kept) imports in about 33 seconds at about 31 MB peak
+  memory, measured on an Apple M4 on 2026-12-04 with
+  `uv run python -m apple_health_mcp.probe path/to/export.xml`.
 - **Idempotent storage.** Each workout and each reading gets a stable id — a hash of
   what identifies it, taken in UTC — so importing the same export again never
   duplicates a row. The database mirrors which workouts and readings the last export

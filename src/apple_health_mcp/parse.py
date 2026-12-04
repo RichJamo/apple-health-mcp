@@ -4,6 +4,8 @@ The real file is multiple gigabytes, so we must never build the whole XML tree i
 memory. We use ``xml.etree.ElementTree.iterparse``, which hands us elements one at
 a time as the parser reaches them, and we free each element (and the root's
 accumulated children) as we go. See ``docs/architecture.md`` for the data facts.
+To check that memory stays flat on a real export, run ``apple_health_mcp.probe``
+(outside CI); the last recorded figures are in the README.
 
 Public API:
 - ``iter_workouts(source)``  -> yields :class:`Workout`
