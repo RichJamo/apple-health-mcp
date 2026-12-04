@@ -12,9 +12,12 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Richard Jamieson" }]
 
-# Runtime dependencies: none yet. The core parser and storage use only
-# Python's standard library (xml, sqlite3). The MCP SDK arrives in Phase 2.
-dependencies = []
+# Runtime dependencies: only the MCP SDK, for server.py. The parser and storage use
+# Python's standard library (xml, sqlite3). Below 3 because SDK 2.x already marks
+# functions for removal there, and 1.x to 2.x renamed the main class.
+dependencies = [
+    "mcp>=2.3.0,<3",
+]
 
 # Development-only tools, installed by `uv sync` but not shipped to users.
 [dependency-groups]

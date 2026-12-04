@@ -33,8 +33,8 @@ fail silently belongs outside the model — a test, a CI check, or a hook.
   memory/time on the real export before trusting a streaming path.
 
 ## Architecture (detail in docs/architecture.md)
-- Phase 1 (now): export.xml → streaming parser → SQLite → analysis/report.
-- Phase 2: SQLite → read-only MCP server → Claude Code.
+- Phase 1 (done): export.xml → streaming parser → SQLite → analysis/report.
+- Phase 2 (now): SQLite → read-only MCP server → Claude Code.
 - Later: HealthKit iOS collector.
 - Data model: `workouts` + `samples` (raw-ish), `workout_feedback` (decoupled,
   our schema), `ingestions` (provenance). Import is idempotent.

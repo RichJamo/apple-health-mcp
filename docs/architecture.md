@@ -17,8 +17,8 @@ cloud service, user keeps control of their data, modular and testable components
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Manual export → streaming parser → SQLite → analysis/report | in progress |
-| 2 | SQLite → read-only MCP server → Claude Code | next |
+| 1 | Manual export → streaming parser → SQLite → analysis/report | done |
+| 2 | SQLite → read-only MCP server → Claude Code | in progress: first tool, `weekly_training` |
 | 3 | Native HealthKit iOS collector (incremental sync) | later |
 | 4 | End-to-end: Watch → iOS app → Mac DB → MCP → agent | later |
 | 5 | Open-source release (docs, CI, licence, sample data) | later |
@@ -43,10 +43,10 @@ apple-health-mcp/
     ingest.py                 # parse -> db, CLI entry
     analyze.py                # training-summary functions
     report.py                 # renders the summary, CLI
-    server.py                 # MCP server (Phase 2)
+    server.py                 # read-only MCP server over stdio, CLI
   tests/
     fixtures/                 # SYNTHETIC export.xml — committed, no real data
-    test_parse.py  test_db.py  test_analyze.py
+    test_*.py                 # one or more per module
   exports/   data/            # gitignored; real export + health.sqlite live here
 ```
 
