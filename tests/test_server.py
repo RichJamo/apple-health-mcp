@@ -19,6 +19,7 @@ from datetime import date
 
 import pytest
 from mcp import Client, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 from apple_health_mcp.db import connect
 from apple_health_mcp.ingest import import_export, import_samples
@@ -41,7 +42,8 @@ def anyio_backend():
 
 
 # A run and a surf in the week of 2 March (the surf has no energy figure), nothing in
-# the week of 9 March, and a surf in the week of 16 March.
+# the week of 9 March, and a surf in the week of 16 March. The run is there twice, as
+# the Watch and an app recorded it: the app's shorter copy must not be counted.
 _EXPORT = """<?xml version="1.0" encoding="UTF-8"?>
 <!-- SYNTHETIC: three sessions over three weeks. -->
 <HealthData>
@@ -49,6 +51,11 @@ _EXPORT = """<?xml version="1.0" encoding="UTF-8"?>
           sourceName="Test Watch" startDate="2026-03-02 06:00:00 +0200" endDate="2026-03-02 06:30:00 +0200">
   <MetadataEntry key="HKTimeZone" value="Africa/Johannesburg"/>
   <WorkoutStatistics type="HKQuantityTypeIdentifierActiveEnergyBurned" sum="300.4" unit="kcal"/>
+ </Workout>
+ <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="29" durationUnit="min"
+          sourceName="Test App" startDate="2026-03-02 06:00:30 +0200" endDate="2026-03-02 06:29:30 +0200">
+  <MetadataEntry key="HKTimeZone" value="Africa/Johannesburg"/>
+  <WorkoutStatistics type="HKQuantityTypeIdentifierActiveEnergyBurned" sum="290" unit="kcal"/>
  </Workout>
  <Workout workoutActivityType="HKWorkoutActivityTypeSurfingSports" duration="60.4" durationUnit="min"
           sourceName="Test Watch" startDate="2026-03-05 07:00:00 +0200" endDate="2026-03-05 08:01:00 +0200">
@@ -178,14 +185,16 @@ async def test_weeks_outside_the_limits_are_refused(tmp_path, weeks):
 
 async def test_each_call_reads_the_database_afresh(tmp_path):
     """The server process lives for the whole Claude Code session. A database
-    re-imported between two calls must be read anew, not through a connection held
-    from before."""
+    rebuilt between two calls must be read anew, not through a connection held from
+    before. The file is deleted first, as a rebuild does: a held connection would go on
+    reading the deleted file, but would see a re-import into the same one."""
     db = _database(
         tmp_path, _EXPORT.replace(_EXPORT[_EXPORT.index(" <Workout") :], "</HealthData>\n")
     )
     async with Client(build_server(db, today=lambda: TODAY)) as client:
         first = await client.call_tool("weekly_training", {})
-        _database(tmp_path, _EXPORT, "later.xml")  # a newer export, imported mid-session
+        db.unlink()
+        _database(tmp_path, _EXPORT, "later.xml")  # rebuilt mid-session
         second = await client.call_tool("weekly_training", {})
 
     assert sum(week["sessions"] for week in _weeks(first)) == 0
@@ -237,6 +246,9 @@ async def test_a_database_from_another_version_is_reported_plainly(tmp_path, cap
     result = await _call(db)
 
     _assert_said_plainly(result, "different version", never=[str(tmp_path)], caplog=caplog)
+    # Claude may have a shell, so the message must not read as an order to delete.
+    assert "Ask the owner" in result.content[0].text
+    assert "don't delete" in result.content[0].text
 
 
 @pytest.mark.parametrize(
@@ -264,6 +276,9 @@ async def test_an_unreadable_value_is_reported_without_quoting_it(tmp_path, capl
         never=[BAD, "corrupted", "Mars/Olympus_Mons", "workouts row", *workout_ids],
         caplog=caplog,
     )
+    # The report prints a workout's id, so Claude must not run it itself.
+    assert "Ask the owner" in result.content[0].text
+    assert "don't run it" in result.content[0].text
 
 
 async def test_a_file_that_is_not_a_database_is_reported_plainly(tmp_path, caplog):
@@ -281,9 +296,14 @@ async def test_a_file_that_is_not_a_database_is_reported_plainly(tmp_path, caplo
 
 async def test_the_server_runs_over_stdio_as_claude_code_starts_it(tmp_path, caplog):
     """Launch ``python -m apple_health_mcp.server --db <path>`` as a subprocess and
-    talk to it over stdin and stdout, as Claude Code does. The SDK's client skips a
-    line on stdout that isn't a protocol message and logs it; Claude Code may not be
-    so forgiving, so any such line fails this test (no stray print)."""
+    talk to it over stdin and stdout, as Claude Code does.
+
+    No stray print, checked two ways. Text that lands on stdout among the protocol
+    messages (a print before ``run()``, or an unflushed one inside a tool, written at
+    exit) is skipped and logged by the SDK's client, but Claude Code may not be so
+    forgiving. A print inside a tool that is flushed, larger than Python's buffer, or
+    run under PYTHONUNBUFFERED goes to stderr, which a client may keep in its logs, so
+    stderr must stay empty."""
     caplog.set_level(logging.DEBUG)
     db = _database(tmp_path)
     params = StdioServerParameters(
@@ -292,11 +312,14 @@ async def test_the_server_runs_over_stdio_as_claude_code_starts_it(tmp_path, cap
         env=dict(os.environ),
     )
 
-    async with Client(params) as client:
-        names = [tool.name for tool in (await client.list_tools()).tools]
-        result = await client.call_tool("weekly_training", {"weeks": 1})
+    stderr_file = tmp_path / "stderr.txt"
+    with stderr_file.open("w", encoding="utf-8") as errlog:
+        async with Client(stdio_client(params, errlog=errlog)) as client:
+            names = [tool.name for tool in (await client.list_tools()).tools]
+            result = await client.call_tool("weekly_training", {"weeks": 1})
 
     assert names == ["weekly_training"]
     (week,) = _weeks(result)  # the current week, whatever today is
     assert set(week) == set(_ALL_WEEKS[0])
     assert "Failed to parse JSONRPC message" not in caplog.text
+    assert stderr_file.read_text(encoding="utf-8") == ""
