@@ -1,15 +1,18 @@
 # apple-health-mcp
 
-Ask an AI agent about your own Apple Health data, without that data leaving your machine.
+Ask an AI agent about your own Apple Health data, while the export and the database stay
+on your machine. The server gives the agent only weekly training figures, and those do
+go to its AI provider (see the [privacy model](#privacy-model)).
 
-apple-health-mcp imports an Apple Health export into a local SQLite database and,
-next, will serve it to AI agents such as Claude Code through a read-only
+apple-health-mcp imports an Apple Health export into a local SQLite database and
+answers questions from AI agents such as Claude Code through a read-only
 [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server. The first use
 is training analysis: what did I do, how hard was it, and how quickly does my heart
 rate recover afterwards?
 
-**Status: Phase 1 of 5.** Import works end to end on a real multi-year export. The
-training summary and the MCP server are next — see the [roadmap](#roadmap).
+**Status: Phase 2 of 5.** The import and the training summary work end to end on a real
+multi-year export. The MCP server has its first tool, weekly training; more tools are
+next — see the [roadmap](#roadmap).
 
 ## What works today
 
@@ -77,19 +80,40 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
    and an app) counts once. "-" means no session that week has an energy figure. The
    report only reads the database. (Figures are illustrative.)
 
+5. Optional: let Claude Code ask about it. Register the server from a separate folder
+   and ask your questions there, since a session opened in this one can read `data/`
+   directly. A separate folder is not enough on its own: also deny that session access
+   to `data/`, `exports/` and the report, for shell commands as well as file reads (see
+   the privacy model).
+
+   ```sh
+   mkdir -p ~/health-chat && cd ~/health-chat
+   claude mcp add apple-health -- uv run --directory /path/to/apple-health-mcp \
+       python -m apple_health_mcp.server
+   ```
+
+   It offers one tool, `weekly_training`, which returns the same weekly figures as the
+   report. Read the privacy model below first.
+
 ## Privacy model
 
-- The export and the database stay on your machine; both are gitignored, and nothing
-  is uploaded anywhere.
+- The export and the database stay on your machine, and both are gitignored. This
+  project uploads neither.
+- What a tool returns does leave your machine: it goes to the agent, and so to its AI
+  provider. `weekly_training` returns, per week, the sessions, minutes, active energy
+  and activity types, for up to 520 weeks.
+- The server limits only its own tools. An agent that can read files or run commands
+  could open `data/` or `exports/` directly, so deny it access to both, and to the
+  report command, in its own settings.
 - Only the selected fields above reach the database.
-- The MCP server will be read-only, and an agent will only ever see the answers to the
-  queries it is allowed to run — never the export or a whole table.
+- The MCP server is read-only, and its tools return derived figures — never the export
+  or a whole table.
 - Tests use synthetic data only.
 
 ## How it works
 
 ```text
-export.xml ──stream──▶ parse.py ──▶ ingest.py ──▶ SQLite ──▶ MCP server (next) ──▶ Claude Code
+export.xml ──stream──▶ parse.py ──▶ ingest.py ──▶ SQLite ──▶ MCP server ──▶ Claude Code
                          records     windows +      data/
                          & workouts  idempotent     health.sqlite
                                      upsert
@@ -102,8 +126,8 @@ taught us) are in [docs/architecture.md](docs/architecture.md).
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Export → streaming parser → SQLite → training summary | import done; summary next |
-| 2 | Read-only MCP server for Claude Code | next |
+| 1 | Export → streaming parser → SQLite → training summary | done |
+| 2 | Read-only MCP server for Claude Code | first tool done |
 | 3 | Native HealthKit iOS collector, so no manual export | later |
 | 4 | End to end: Watch → iPhone → Mac → agent | later |
 | 5 | Packaged open-source release | later |
