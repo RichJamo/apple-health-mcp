@@ -10,9 +10,15 @@ answers questions from AI agents such as Claude Code through a read-only
 is training analysis: what did I do, how hard was it, and how quickly does my heart
 rate recover afterwards?
 
-**Status: Phase 2 of 5.** The import and the training summary work end to end on a real
-multi-year export. The MCP server has its first tool, weekly training; more tools are
-next — see the [roadmap](#roadmap).
+**Status: a working learning pilot for one user, Phase 2 of 5.** The import and the
+training summary work end to end on a real multi-year export, and Claude Code answers
+questions about it through the MCP server. The server has its first tool, weekly
+training; more tools are next — see the [roadmap](#roadmap).
+
+![A column chart of training minutes per week, mid-October to the end of November](docs/images/weekly-training-chart.png)
+
+*The first real answer: asked "How much did I train over the last 8 weeks?", Claude Code
+called the server's `weekly_training` tool and drew this chart from what it returned.*
 
 ## What works today
 
