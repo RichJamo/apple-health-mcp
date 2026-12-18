@@ -228,6 +228,20 @@ async def test_no_journal_yet_gives_no_entries_and_creates_none(tmp_path):
     assert not db.with_name(JOURNAL_FILE_NAME).exists()
 
 
+async def test_an_empty_journal_reads_as_no_entries_and_the_next_log_sets_it_up(tmp_path):
+    """An empty file is what a first log stopped part-way leaves: not "another
+    version", which would send Claude to the owner over nothing."""
+    db = tmp_path / "health.sqlite"
+    db.with_name(JOURNAL_FILE_NAME).write_bytes(b"")
+    async with Client(_server(db)) as client:
+        before = await client.call_tool("training_journal", {})
+        await client.call_tool("log_feedback", {"session_date": "2026-03-25", "effort": 5})
+        after = await client.call_tool("training_journal", {})
+
+    assert _json(before) == {"entries": []}
+    assert [entry["effort"] for entry in _json(after)["entries"]] == [5]
+
+
 async def test_the_journal_is_written_beside_the_health_database(tmp_path):
     db = tmp_path / "data" / "health.sqlite"
     db.parent.mkdir()

@@ -197,6 +197,50 @@ def test_two_first_writers_at_once_both_succeed(tmp_path):
         assert sorted(entry.effort for entry in _read(path)) == [3, 4]
 
 
+class _StopsAtTheStamp(sqlite3.Connection):
+    """A connection that fails when the set-up stamps the version: after the table is
+    created, before the commit. Stands in for a stop part-way, without threads or a
+    killed process."""
+
+    def execute(self, sql, *parameters):
+        if sql.startswith("PRAGMA user_version ="):
+            raise RuntimeError("stopped part-way (synthetic)")
+        return super().execute(sql, *parameters)
+
+
+def test_a_first_set_up_stopped_part_way_leaves_an_empty_journal(tmp_path, monkeypatch):
+    """Not a table at version 0, which every later call would refuse as another
+    version: an empty journal, which a reader takes as nothing logged and the next log
+    sets up."""
+    path = tmp_path / "journal.sqlite"
+    real_connect = sqlite3.connect
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            sqlite3, "connect", lambda target: real_connect(target, factory=_StopsAtTheStamp)
+        )
+        with pytest.raises(RuntimeError, match="stopped part-way"):
+            connect_for_writing(path)
+
+    assert _user_version(path) == 0
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone() == (0,)
+    with pytest.raises(FileNotFoundError):
+        connect_read_only(path)
+
+    _log(path, _entry())
+    assert _read(path) == [_entry()]
+
+
+def test_an_empty_journal_file_reads_as_nothing_logged_and_is_left_alone(tmp_path):
+    path = tmp_path / "journal.sqlite"
+    path.write_bytes(b"")
+
+    with pytest.raises(FileNotFoundError):
+        connect_read_only(path)
+
+    assert path.read_bytes() == b""
+
+
 def test_importing_and_rebuilding_the_health_database_leave_the_journal_alone(tmp_path):
     """The reason the journal has a file of its own: an import (whose mirror deletes
     workouts the export lacks) and a rebuild (delete the database, import again) must

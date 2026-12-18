@@ -147,9 +147,12 @@ def _set_up(conn: sqlite3.Connection) -> None:
     A new journal is checked and set up in one transaction that holds the write lock
     from its start (``BEGIN IMMEDIATE``). So two connections setting up the same new
     file at once take turns, and the second finds it done, rather than both creating
-    the table; and a stop part-way leaves nothing behind, rather than a table at
-    version 0 that every later call would refuse. The second waits for the lock up to
-    ``sqlite3.connect``'s timeout, 5 seconds.
+    the table. The second waits for the lock up to ``sqlite3.connect``'s timeout, 5
+    seconds. A stop part-way rolls the set-up back and leaves an empty journal (an
+    empty file, and after a killed process SQLite's ``journal.sqlite-journal`` beside
+    it), never a table at version 0 that every later call would refuse. A reader takes
+    an empty journal as nothing logged, and the next call here sets it up and clears
+    the leftover file.
     """
     if _version(conn) == JOURNAL_SCHEMA_VERSION:
         return  # the usual case: set up already, and nothing is written
@@ -166,14 +169,20 @@ def _version(conn: sqlite3.Connection) -> int:
     return conn.execute("PRAGMA user_version").fetchone()[0]
 
 
+def _is_empty(conn: sqlite3.Connection, found: int) -> bool:
+    """True for a journal never set up: at version 0 (``found``) with no tables. A new
+    file, an empty one, and one whose first set-up stopped part-way all look so."""
+    (tables,) = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()
+    return found == 0 and tables == 0
+
+
 def _create_if_new(conn: sqlite3.Connection) -> None:
     """Inside ``_set_up``'s transaction: create the table and stamp the version, unless
     another connection did so first; refuse a file at another version."""
     found = _version(conn)
     if found == JOURNAL_SCHEMA_VERSION:
         return  # another connection set it up while this one waited for the lock
-    (tables,) = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()
-    if found != 0 or tables:
+    if not _is_empty(conn, found):
         raise JournalVersionError(found, JOURNAL_SCHEMA_VERSION)
 
     # ``id`` is SQLite's rowid, so it grows with each entry: the order they were logged.
@@ -205,17 +214,24 @@ def connect_read_only(path: str | PathLike[str]) -> sqlite3.Connection:
     It opens the file with ``db.open_read_only``, so SQLite refuses every write and a
     missing ``path`` is not created.
 
-    Raises:
-    - ``FileNotFoundError`` when there is no file at ``path``: nothing was ever logged;
+    Raises, after closing the connection:
+    - ``FileNotFoundError`` when there is nothing to read, so nothing was ever
+      logged: no file at ``path``, or an empty journal (one never set up, as a first
+      log that stopped part-way leaves; see ``_set_up``);
     - ``JournalVersionError`` when the file records another version than
-      ``JOURNAL_SCHEMA_VERSION`` (the connection is closed first);
+      ``JOURNAL_SCHEMA_VERSION`` and is not empty;
     - ``sqlite3.DatabaseError`` when the file is not a SQLite database.
     """
     conn, found = open_read_only(path)
-    if found != JOURNAL_SCHEMA_VERSION:
+    if found == JOURNAL_SCHEMA_VERSION:
+        return conn
+    try:
+        empty = _is_empty(conn, found)
+    finally:
         conn.close()
-        raise JournalVersionError(found, JOURNAL_SCHEMA_VERSION)
-    return conn
+    if empty:
+        raise FileNotFoundError(f"the journal at {path} is empty: nothing was logged")
+    raise JournalVersionError(found, JOURNAL_SCHEMA_VERSION)
 
 
 def add_entry(conn: sqlite3.Connection, entry: JournalEntry, *, today: date) -> None:

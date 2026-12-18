@@ -342,11 +342,12 @@ def build_server(
         - video_url: the link to a workout video they followed, if they gave one;
         - session_id: the id from recent_sessions, when it is clear which session
           they mean; leave it out otherwise, such as for a session not yet in the
-          data. Without one, if the owner trained more than once that day, say in
-          the note which session it is (such as "Evening weights: ...").
+          data. Without one, if the owner trained more than once that day, start
+          the note with which session it is (such as "Evening weights: ...").
         Entries can't be changed or deleted. To correct one, log a new entry for the
         same session with what changed: it wins where the two disagree, and the
-        rest of the older entry stands. Returns the entry as stored.
+        rest of the older entry stands. To withdraw something, such as a wrong video
+        link, say so in the new entry's note. Returns the entry as stored.
         """
         entry = JournalEntry(
             session_date=session_date,
@@ -380,11 +381,12 @@ def build_server(
         a morning surf and evening weights: tell their entries apart by session_id,
         or else by what the note says. Entries are never changed: when the owner
         corrects something, a newer entry for the same session says so, and it wins
-        where the two disagree; the rest of the older entry stands. Each entry gives:
+        where the two disagree; the rest of the older entry stands, unless a newer
+        note withdraws it. Each entry gives:
         - date: the session's local date, YYYY-MM-DD;
         - effort: how hard it felt to the owner, 1 (very easy) to 10 (all-out), or
           null when they gave no rating;
-        - note: their words, or null;
+        - note: their words, perhaps starting with which session it is, or null;
         - video_url: a workout video they followed, or null;
         - session_id: the session's id as recent_sessions gave it, or null. An id
           can change when the data is re-imported: when recent_sessions has no
