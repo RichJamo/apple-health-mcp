@@ -3,24 +3,30 @@
 Four groups:
   1. round trip — an entry reads back as it was logged, newest first, within a window
      that includes both ends;
-  2. the file   — a new journal is created and stamped, reopening it writes nothing,
-     and a file at another version is refused untouched, never as the health
-     database's "delete and import again" error;
+  2. the file   — a new journal is created and stamped, even by two writers at once;
+     reopening it writes nothing; importing or rebuilding the health database beside
+     it leaves it alone; and a file at another version is refused untouched, never as
+     the health database's "delete and import again" error;
   3. refusals   — an invalid entry is refused in fixed words, and nothing is stored;
-  4. the file's own rules — the table refuses what add_entry refuses, for any writer.
+  4. the file's own rules — the table refuses an effort out of range and an empty
+     entry, for any writer.
 
 Synthetic entries only, never real health data. "Today" is fixed.
 """
 
 import hashlib
 import sqlite3
+import threading
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from apple_health_mcp.db import SCHEMA_VERSION, SchemaVersionError, connect, init_schema
+from apple_health_mcp.ingest import import_export, import_samples
 from apple_health_mcp.journal import (
+    JOURNAL_FILE_NAME,
     JOURNAL_SCHEMA_VERSION,
     NOTE_MAX_CHARS,
     VIDEO_URL_MAX_CHARS,
@@ -33,6 +39,7 @@ from apple_health_mcp.journal import (
     entries_between,
 )
 
+FIXTURES = Path(__file__).parent / "fixtures"
 TODAY = date(2026, 3, 25)
 LOGGED = datetime(2026, 3, 25, 18, 30, 5, tzinfo=UTC)
 SESSION_ID = hashlib.sha256(b"synthetic session").hexdigest()
@@ -99,6 +106,18 @@ def test_any_one_of_effort_note_or_video_is_enough(tmp_path, fields):
     assert _read(path) == [entry]
 
 
+def test_the_longest_note_and_link_allowed_are_accepted(tmp_path):
+    path = tmp_path / "journal.sqlite"
+    longest_link = "https://example.com/" + "v" * (
+        VIDEO_URL_MAX_CHARS - len("https://example.com/")
+    )
+    entry = _entry(note="x" * NOTE_MAX_CHARS, video_url=longest_link)
+
+    _log(path, entry)
+
+    assert _read(path) == [entry]
+
+
 def test_newest_session_first_and_a_correction_before_what_it_corrects(tmp_path):
     path = tmp_path / "journal.sqlite"
     older = _entry(session_date=date(2026, 3, 20), effort=5)
@@ -149,6 +168,51 @@ def test_reopening_a_journal_keeps_its_entries_and_writes_nothing(tmp_path):
 
     assert path.read_bytes() == before
     assert _read(path) == [_entry()]
+
+
+def test_two_first_writers_at_once_both_succeed(tmp_path):
+    """The SDK runs tool calls on worker threads, so the first two entries ever logged
+    can open a new journal at the same moment. Both must be set up and stored. Each
+    round starts both writers together at a barrier; before the set-up ran in one
+    transaction, nearly every round lost one of them."""
+    for round_number in range(20):
+        path = tmp_path / f"journal-{round_number}.sqlite"
+        start_together = threading.Barrier(2)
+        failures: list[BaseException] = []
+
+        def first_write(effort: int, path=path, start_together=start_together) -> None:
+            start_together.wait()
+            try:
+                _log(path, _entry(effort=effort))
+            except BaseException as failure:  # collected, then asserted below
+                failures.append(failure)
+
+        writers = [threading.Thread(target=first_write, args=(effort,)) for effort in (3, 4)]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join()
+
+        assert failures == []
+        assert sorted(entry.effort for entry in _read(path)) == [3, 4]
+
+
+def test_importing_and_rebuilding_the_health_database_leave_the_journal_alone(tmp_path):
+    """The reason the journal has a file of its own: an import (whose mirror deletes
+    workouts the export lacks) and a rebuild (delete the database, import again) must
+    not change one byte of it."""
+    db = tmp_path / "health.sqlite"
+    journal_path = db.with_name(JOURNAL_FILE_NAME)
+    _log(journal_path, _entry(note="Synthetic: logged before any import."))
+    before = journal_path.read_bytes()
+
+    for export in ["recent_sessions_export.xml", "sample_export.xml"]:  # the mirror removes
+        import_export(FIXTURES / export, db)
+        import_samples(FIXTURES / export, db)
+    db.unlink()  # the rebuild remedy
+    import_export(FIXTURES / "recent_sessions_export.xml", db)
+
+    assert journal_path.read_bytes() == before
 
 
 def test_reading_a_missing_journal_creates_nothing(tmp_path):
@@ -287,8 +351,9 @@ def test_a_logged_time_not_in_utc_is_the_callers_mistake(tmp_path, logged_utc):
     ],
     ids=["effort-11", "nothing-given"],
 )
-def test_the_table_itself_refuses_what_add_entry_refuses(tmp_path, values):
-    """For any writer that skips add_entry, such as another tool on the same file."""
+def test_the_table_itself_refuses_an_effort_out_of_range_or_an_empty_entry(tmp_path, values):
+    """For any writer that skips add_entry, such as another tool on the same file. Only
+    these two of add_entry's rules are in the table; the rest are add_entry's alone."""
     path = tmp_path / "journal.sqlite"
     connect_for_writing(path).close()
 

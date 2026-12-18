@@ -3,9 +3,10 @@
 This is the one store in the project of data entered by hand rather than derived
 from Apple's export, so it is kept out of the health database, in a SQLite file of
 its own beside it (``JOURNAL_FILE_NAME``, so ``data/journal.sqlite``). Inside the
-health database two things would erase it: the remedy ``db.SchemaVersionError``
-gives (delete the database and import again), and the import's mirror, which deletes
-workouts the export no longer holds and gives an edited workout a new id.
+health database it would be at risk twice over: the remedy ``db.SchemaVersionError``
+gives (delete the database and import again) would erase it, and the import's
+mirror, which deletes workouts the export no longer holds and gives an edited
+workout a new id, would detach entries keyed by workout id.
 
 **Keyed on the session's local date.** An entry may also carry the session's id
 (``analyze.SessionSummary.id``, as the ``recent_sessions`` tool gives it), but only
@@ -14,8 +15,13 @@ session arrives later or a schema change rebuilds the health database, and an en
 can be logged before its workout reaches any export. Nothing here checks that the
 id names a stored workout.
 
+**One date can hold several sessions,** such as a morning surf and evening weights.
+An entry names its session by ``session_id`` when known, and otherwise only in its
+note: before the next export, neither session has an id to give.
+
 **Append-only.** Entries are added, never changed or deleted. A correction is a
-newer entry for the same session, and a reader takes the newest.
+newer entry for the same session: it wins where the two disagree, and the rest of
+the older entry stands.
 
 **Effort** is the owner's own rating of how hard the session felt, from 1 (very
 easy) to 10 (all-out): a rating of perceived exertion. It is never derived from
@@ -136,16 +142,44 @@ def connect_for_writing(path: str | PathLike[str]) -> sqlite3.Connection:
 
 def _set_up(conn: sqlite3.Connection) -> None:
     """Create the table and stamp the version in a new journal; accept one already at
-    ``JOURNAL_SCHEMA_VERSION`` untouched; refuse anything else."""
-    found = conn.execute("PRAGMA user_version").fetchone()[0]
+    ``JOURNAL_SCHEMA_VERSION`` untouched; refuse anything else.
+
+    A new journal is checked and set up in one transaction that holds the write lock
+    from its start (``BEGIN IMMEDIATE``). So two connections setting up the same new
+    file at once take turns, and the second finds it done, rather than both creating
+    the table; and a stop part-way leaves nothing behind, rather than a table at
+    version 0 that every later call would refuse. The second waits for the lock up to
+    ``sqlite3.connect``'s timeout, 5 seconds.
+    """
+    if _version(conn) == JOURNAL_SCHEMA_VERSION:
+        return  # the usual case: set up already, and nothing is written
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _create_if_new(conn)
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+
+
+def _version(conn: sqlite3.Connection) -> int:
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _create_if_new(conn: sqlite3.Connection) -> None:
+    """Inside ``_set_up``'s transaction: create the table and stamp the version, unless
+    another connection did so first; refuse a file at another version."""
+    found = _version(conn)
     if found == JOURNAL_SCHEMA_VERSION:
-        return
+        return  # another connection set it up while this one waited for the lock
     (tables,) = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()
     if found != 0 or tables:
         raise JournalVersionError(found, JOURNAL_SCHEMA_VERSION)
 
     # ``id`` is SQLite's rowid, so it grows with each entry: the order they were logged.
-    # The CHECKs restate add_entry's rules in the file itself, for any other writer.
+    # The two CHECKs put two of add_entry's rules (the effort's range, and an entry
+    # not being empty) in the file itself, for any other writer; the rest are
+    # add_entry's alone.
     conn.execute(
         f"""
         CREATE TABLE journal_entries (
@@ -160,9 +194,9 @@ def _set_up(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    # PRAGMA takes no ? placeholder; the version is our own integer constant.
+    # PRAGMA takes no ? placeholder; the version is our own integer constant. Setting
+    # user_version inside a transaction commits or rolls back with it.
     conn.execute(f"PRAGMA user_version = {JOURNAL_SCHEMA_VERSION}")
-    conn.commit()
 
 
 def connect_read_only(path: str | PathLike[str]) -> sqlite3.Connection:

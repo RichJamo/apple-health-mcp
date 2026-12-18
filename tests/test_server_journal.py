@@ -20,6 +20,7 @@ from contextlib import closing
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+import anyio
 import pytest
 from mcp import Client, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -46,7 +47,8 @@ pytestmark = pytest.mark.anyio
 
 FIXTURE = Path(__file__).parent / "fixtures" / "recent_sessions_export.xml"
 TODAY = date(2026, 3, 25)
-NOW = datetime(2026, 3, 25, 18, 30, 5, tzinfo=UTC)
+# With microseconds, so a reply that failed to cut them, as the journal stores it, shows.
+NOW = datetime(2026, 3, 25, 18, 30, 5, 123456, tzinfo=UTC)
 SESSION_ID = hashlib.sha256(b"synthetic session").hexdigest()
 VIDEO = "https://www.youtube.com/watch?v=synthetic01"
 
@@ -131,7 +133,10 @@ async def test_training_journal_is_offered_read_only_with_its_limits(tmp_path):
 
     tool = tools["training_journal"]
     assert tool.annotations is not None and tool.annotations.read_only_hint is True
-    assert "journal" in (tool.description or "").lower()
+    description = " ".join((tool.description or "").split())  # line breaks as spaces
+    assert "journal" in description.lower()
+    assert "more than one session" in description
+    assert "wins where the two disagree" in description
     days = tool.input_schema["properties"]["days"]
     assert (days["type"], days["default"], days["minimum"], days["maximum"]) == (
         "integer",
@@ -233,6 +238,27 @@ async def test_the_journal_is_written_beside_the_health_database(tmp_path):
     assert [entry.effort for entry in _stored(db)] == [5]
 
 
+async def test_the_first_two_entries_logged_at_once_are_both_kept(tmp_path):
+    """Two calls in flight together on a new journal, as a client may send them: each
+    is set up and stored, and neither is told the journal can't be opened."""
+    for round_number in range(5):
+        db = tmp_path / f"round-{round_number}" / "health.sqlite"
+        db.parent.mkdir()
+        results = []
+        async with Client(_server(db)) as client:
+
+            async def log(effort: int, client=client, results=results) -> None:
+                arguments = {"session_date": "2026-03-25", "effort": effort}
+                results.append(await client.call_tool("log_feedback", arguments))
+
+            async with anyio.create_task_group() as calls:
+                calls.start_soon(log, 3)
+                calls.start_soon(log, 4)
+
+        assert [result.is_error for result in results] == [False, False]
+        assert sorted(entry.effort for entry in _stored(db)) == [3, 4]
+
+
 async def test_logging_never_touches_the_health_database(tmp_path):
     db = _health_database(tmp_path)
     before = db.read_bytes()
@@ -305,6 +331,7 @@ async def test_an_entry_the_journal_refuses_is_explained_and_not_stored(
     [
         ("log_feedback", {"session_date": "2026-03-25", "effort": 0}, "effort"),
         ("log_feedback", {"session_date": "2026-03-25", "effort": 11}, "effort"),
+        ("log_feedback", {"session_date": "2026-03-25", "effort": True}, "effort"),
         ("log_feedback", {"session_date": "not a date", "effort": 5}, "session_date"),
         (
             "log_feedback",
@@ -323,6 +350,7 @@ async def test_an_entry_the_journal_refuses_is_explained_and_not_stored(
     ids=[
         "effort-0",
         "effort-11",
+        "effort-true",
         "bad-date",
         "ftp-link",
         "bad-session-id",

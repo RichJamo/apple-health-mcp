@@ -162,8 +162,8 @@ def build_server(
 
       ``date`` and ``start_time`` are local (``SessionSummary.local_start``), labels
       come from ``report.activity_label``, and every figure is rounded to a whole
-      number. ``id`` is the workout's id, a hash rather than a figure: it lets a
-      later training journal name the session. ``{"sessions": []}`` when none.
+      number. ``id`` is the workout's id, a hash rather than a figure: it lets the
+      training journal name the session. ``{"sessions": []}`` when none.
     - On failure, raises ``ToolError`` with the same three messages as
       ``weekly_training``, in the same cases. A heart-rate reading stored as a
       value that is not a number counts as an unreadable value ("can't read").
@@ -178,8 +178,11 @@ def build_server(
       ``EFFORT_MAX``; ``note`` is 1 to ``NOTE_MAX_CHARS`` characters; ``video_url``
       matches ``VIDEO_URL_PATTERN``, at most ``VIDEO_URL_MAX_CHARS`` characters;
       ``session_id`` matches ``SESSION_ID_PATTERN``.
+    - ``effort`` is strict: a whole number only, so ``true`` or ``7.0`` is refused
+      rather than read as a number.
     - Its description tells Claude to log only what the owner said, never to
-      estimate an effort, and that a correction is a new entry.
+      estimate an effort, to name the session in the note when there is no id and
+      more than one that day, and that a correction is a new entry.
     - Adds one entry, logged at ``now()``, with ``journal.add_entry``, through a
       connection from ``journal.connect_for_writing`` opened for this call (the
       first call creates the journal). It never opens the health database.
@@ -199,9 +202,10 @@ def build_server(
     The tool ``training_journal(days: int = DEFAULT_DAYS)``:
     - ``days`` is 1 to ``MAX_DAYS``, stated in the input schema as for
       ``recent_sessions``. Annotated read-only.
-    - Its description tells Claude what one entry means, that the newest entry
-      for a session is the latest word, and to match an entry to a session by date
-      when its id is not found.
+    - Its description tells Claude what one entry means; that a date can hold more
+      than one session, told apart by id or else by the note; that a newer entry for
+      a session wins where it disagrees with an older one, which otherwise stands;
+      and to match an entry to a session by date when its id is not found.
     - Returns ``{"entries": [...]}`` from ``journal.entries_between`` for the last
       ``days`` days ending ``today()``, in its order, each::
 
@@ -295,7 +299,9 @@ def build_server(
         ],
         effort: Annotated[
             int | None,
+            # strict: a whole number only. Lax validation would take true as 1.
             Field(
+                strict=True,
                 ge=EFFORT_MIN,
                 le=EFFORT_MAX,
                 description="How hard it felt to the owner: 1 very easy, 10 all-out.",
@@ -336,9 +342,11 @@ def build_server(
         - video_url: the link to a workout video they followed, if they gave one;
         - session_id: the id from recent_sessions, when it is clear which session
           they mean; leave it out otherwise, such as for a session not yet in the
-          data.
+          data. Without one, if the owner trained more than once that day, say in
+          the note which session it is (such as "Evening weights: ...").
         Entries can't be changed or deleted. To correct one, log a new entry for the
-        same session: the newest counts. Returns the entry as stored.
+        same session with what changed: it wins where the two disagree, and the
+        rest of the older entry stands. Returns the entry as stored.
         """
         entry = JournalEntry(
             session_date=session_date,
@@ -367,9 +375,12 @@ def build_server(
         """The owner's training journal: how their sessions went, in their words.
 
         Entries for sessions in the last `days` days, by the session's local date,
-        ending today. The newest session date comes first, and within one date the
-        most recently logged entry first, so when a session has several entries the
-        first is the latest word, correcting those after it. Each entry gives:
+        ending today: the newest session date first, and within one date the most
+        recently logged entry first. A date can hold more than one session, such as
+        a morning surf and evening weights: tell their entries apart by session_id,
+        or else by what the note says. Entries are never changed: when the owner
+        corrects something, a newer entry for the same session says so, and it wins
+        where the two disagree; the rest of the older entry stands. Each entry gives:
         - date: the session's local date, YYYY-MM-DD;
         - effort: how hard it felt to the owner, 1 (very easy) to 10 (all-out), or
           null when they gave no rating;

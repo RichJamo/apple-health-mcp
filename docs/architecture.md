@@ -203,7 +203,8 @@ rebuild, and the training journal has a file of its own.
 - **`samples`** — time-series: `type`, `start_utc`, `end_utc` (equal to `start_utc`
   for an instant reading, later for a span), `value`, `unit`, `source_name`, nullable
   `workout_id`. Indexed on `(type, start_utc)`.
-- **`ingestions`** — provenance/dedup: `file_sha256`, `imported_utc`, counts.
+- **`ingestions`** (planned, not built yet) — provenance/dedup: `file_sha256`,
+  `imported_utc`, counts.
 - **The training journal** — not in the health database but in `data/journal.sqlite`
   beside it (`journal.py`), because it is the one store entered by hand: deleting and
   re-importing the health database would erase it, and the import's mirror would
@@ -211,9 +212,11 @@ rebuild, and the training journal has a file of its own.
   logged), `session_date` (the session's local date, the key), `logged_utc`, `effort`
   (1 to 10, how hard it felt to the owner), `note`, `video_url`, and `session_id`, a
   hint and not a foreign key, since a session's id changes when a preferred
-  recording arrives later. Each entry has an effort, a note or a video link.
-  Append-only: a correction is a newer entry, and readers take the newest. The file
-  has its own schema version; one at another version is refused, never rebuilt.
+  recording arrives later. Each entry has an effort, a note or a video link. One
+  date can hold several sessions; without an id, the note says which. Append-only:
+  a correction is a newer entry, which wins where the two disagree. The file has its
+  own schema version; one at another version is refused, never rebuilt. A new file
+  is set up in one transaction, so two first entries logged at once are both kept.
 
 **Idempotent import:** each row's `id` is a stable hash of its source key, inserted
 with `ON CONFLICT DO NOTHING`, so re-importing the same export never duplicates. **The import mirrors which rows the export holds:** after a

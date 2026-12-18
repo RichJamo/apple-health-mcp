@@ -50,8 +50,8 @@ fail silently belongs outside the model — a test, a CI check, or a hook.
 - Phase 2 (now): SQLite → MCP server → Claude Code. It reads Apple's data
   read-only and keeps a training journal.
 - Later: HealthKit iOS collector.
-- Data model: `workouts` + `samples` (raw-ish, rebuilt from the export),
-  `ingestions` (provenance). Import is idempotent. The training journal
+- Data model: `workouts` + `samples` (raw-ish, rebuilt from the export);
+  `ingestions` (provenance) is planned, not built. Import is idempotent. The training journal
   (`journal.py`), entered by hand, lives in its own file, `data/journal.sqlite`,
   so rebuilding the health database never erases it.
 - Data facts (HealthKit Export v14): active energy comes from a `WorkoutStatistics`

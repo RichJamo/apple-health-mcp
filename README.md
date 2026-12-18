@@ -109,8 +109,8 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
    energy, heart rate and recovery. `log_feedback` adds an entry to your training
    journal: how hard a session felt (effort, 1 to 10), a note in your words, and a link
    to a workout video you followed. `training_journal` reads the entries back. Entries
-   are never changed or deleted; to correct one, tell Claude again, and the newest
-   counts. Read the privacy model below first.
+   are never changed or deleted; to correct one, tell Claude what changed, and the
+   newer entry wins where the two disagree. Read the privacy model below first.
 
    The journal is `data/journal.sqlite`, beside the database. Unlike the database, it
    cannot be rebuilt from an export, so when you rebuild, delete only
