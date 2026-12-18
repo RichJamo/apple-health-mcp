@@ -19,6 +19,8 @@ catch a connection reused between calls but not one that is merely never closed:
   before returning. Nothing is held between calls: the process lives for the whole
   session, and a database re-imported meanwhile must be read afresh.
 - **Only query results leave.** A tool returns derived figures, never raw readings.
+  A session's id may leave too, so Claude can refer to a session; an error never
+  names one.
 - **Errors are this module's own words.** A tool catches every exception and
   raises ``ToolError`` (``mcp.server.mcpserver.exceptions``) with one of a few
   fixed, plain messages. It never passes on an exception's text, a database row id
@@ -60,6 +62,11 @@ from apple_health_mcp.report import activity_label
 MAX_WEEKS = 520
 DEFAULT_WEEKS = 12
 
+# How far back recent_sessions may look, in days. A year is about 200 sessions at
+# four a week, and each one's heart-rate readings are read, so it stops there.
+MAX_DAYS = 365
+DEFAULT_DAYS = 14
+
 
 def build_server(db_path: Path, *, today: Callable[[], date] = date.today) -> MCPServer:
     """An ``MCPServer`` named "apple-health" with exactly one tool, ``weekly_training``.
@@ -92,6 +99,33 @@ def build_server(db_path: Path, *, today: Callable[[], date] = date.today) -> MC
       The last two also tell Claude not to do it itself. Claude reads these messages
       and may have a shell: the remedy for one deletes the database, and the report
       can print a workout's id or the weekly table into the conversation.
+
+    SPEC, not built yet (Rich implements it against
+    tests/test_server_recent_sessions.py, then updates this docstring's first line,
+    which says "exactly one tool"). The tool ``recent_sessions(days: int =
+    DEFAULT_DAYS)``:
+    - ``days`` is 1 to ``MAX_DAYS``, stated in the input schema as for ``weeks``.
+    - Annotated read-only.
+    - Its description tells Claude what one entry means: one session (a session
+      recorded by two sources appears once), newest first, from the last ``days``
+      days by local date, ending today; heart-rate figures are null when there is
+      nothing to base them on, and Apple's recovery figure is an estimate.
+    - Returns ``{"sessions": [...]}`` from ``analyze.recent_sessions_from_db(conn,
+      today=today(), days=days)``, in its order, each::
+
+          {"id": str, "date": "YYYY-MM-DD", "start_time": "HH:MM",
+           "activity": label, "minutes": int, "active_energy_kcal": int | None,
+           "heart_rate": {"average_bpm": int | None, "peak_bpm": int | None,
+                          "measured_recovery_bpm": int | None,
+                          "apple_recovery_estimate_bpm": int | None}}
+
+      ``date`` and ``start_time`` are local (``SessionSummary.local_start``), labels
+      come from ``report.activity_label``, and every figure is rounded to a whole
+      number. ``id`` is the workout's id, a hash rather than a figure: it lets a
+      later training journal name the session. ``{"sessions": []}`` when none.
+    - On failure, raises ``ToolError`` with the same three messages as
+      ``weekly_training``, in the same cases. A heart-rate reading stored as a
+      value that is not a number counts as an unreadable value ("can't read").
     """
     server = MCPServer("apple-health")
 

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SYNTHETIC Apple Health export for the recent_sessions tests. All values invented.
+     The tests take "today" as Wednesday 25 March 2026. Times are local; UTC in brackets. -->
+<HealthData locale="en_ZA">
+ <!-- Old: Sunday 1 March, outside a 14-day window (12 to 25 March). -->
+ <Workout workoutActivityType="HKWorkoutActivityTypeSurfingSports" duration="45" durationUnit="min"
+          sourceName="Test Watch" startDate="2026-03-01 07:00:00 +0200" endDate="2026-03-01 07:45:00 +0200">
+  <MetadataEntry key="HKTimeZone" value="Africa/Johannesburg"/>
+ </Workout>
+
+ <!-- Wednesday 18 March 23:30 in Johannesburg (21:30 UTC on the 18th): the day before
+      a 7-day window (19 to 25 March), inside a 14-day one. -->
+ <Workout workoutActivityType="HKWorkoutActivityTypeHighIntensityIntervalTraining" duration="25" durationUnit="min"
+          sourceName="Test Watch" startDate="2026-03-18 23:30:00 +0200" endDate="2026-03-18 23:55:00 +0200">
+  <MetadataEntry key="HKTimeZone" value="Africa/Johannesburg"/>
+  <WorkoutStatistics type="HKQuantityTypeIdentifierActiveEnergyBurned" sum="250" unit="kcal"/>
+ </Workout>
+
+ <!-- Thursday 19 March 00:30 in Johannesburg (22:30 UTC on the 18th): inside a 7-day
+      window by its local date, though its UTC date is the day before. No energy and
+      no heart rate at all. -->
+ <Workout workoutActivityType="HKWorkoutActivityTypeYoga" duration="20" durationUnit="min"
+          sourceName="Test Watch" startDate="2026-03-19 00:30:00 +0200" endDate="2026-03-19 00:50:00 +0200">
+  <MetadataEntry key="HKTimeZone" value="Africa/Johannesburg"/>
+ </Workout>
+
+ <!-- Wednesday 18 March 21:00 in New York (01:00 UTC on the 19th): outside a 7-day
+      window by its local date, though its UTC date is inside. It started after the
+      yoga session, so newest-first puts it before the yoga. -->
+ <Workout workoutActivityType="HKWorkoutActivityTypeWalking" duration="30" durationUnit="min"
+          sourceName="Test Watch" startDate="2026-03-18 21:00:00 -0400" endDate="2026-03-18 21:30:00 -0400">
+  <MetadataEntry key="HKTimeZone" value="America/New_York"/>
+  <WorkoutStatistics type="HKQuantityTypeIdentifierActiveEnergyBurned" sum="120" unit="kcal"/>
+ </Workout>
+
+ <!-- Today, Wednesday 25 March 06:00 in Johannesburg: a run the Watch and an app both
+      recorded. The app's shorter copy is the same session and must not show. -->
+ <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="30" durationUnit="min"
+          sourceName="Test Watch" startDate="2026-03-25 06:00:00 +0200" endDate="2026-03-25 06:30:00 +0200">
+  <MetadataEntry key="HKTimeZone" value="Africa/Johannesburg"/>
+  <WorkoutStatistics type="HKQuantityTypeIdentifierActiveEnergyBurned" sum="300.4" unit="kcal"/>
+  <WorkoutStatistics type="HKQuantityTypeIdentifierHeartRate" average="140.4" minimum="95" maximum="175" unit="count/min"/>
+ </Workout>
+ <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="29" durationUnit="min"
+          sourceName="Test App" startDate="2026-03-25 06:00:30 +0200" endDate="2026-03-25 06:29:30 +0200">
+  <MetadataEntry key="HKTimeZone" value="Africa/Johannesburg"/>
+  <WorkoutStatistics type="HKQuantityTypeIdentifierActiveEnergyBurned" sum="290" unit="kcal"/>
+ </Workout>
+ <!-- One minute after the run ends: heart rate 135, so the measured recovery is
+      175 - 135 = 40. Then Apple's own one-minute recovery estimate, 25.4. -->
+ <Record type="HKQuantityTypeIdentifierHeartRate" sourceName="Test Watch" unit="count/min"
+         value="135" startDate="2026-03-25 06:31:00 +0200" endDate="2026-03-25 06:31:00 +0200"/>
+ <Record type="HKQuantityTypeIdentifierHeartRateRecoveryOneMinute" sourceName="Test Watch" unit="count/min"
+         value="25.4" startDate="2026-03-25 06:31:30 +0200" endDate="2026-03-25 06:31:30 +0200"/>
+
+ <!-- Future: Thursday 26 March, after today, so never in the window. -->
+ <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="30" durationUnit="min"
+          sourceName="Test Watch" startDate="2026-03-26 06:00:00 +0200" endDate="2026-03-26 06:30:00 +0200">
+  <MetadataEntry key="HKTimeZone" value="Africa/Johannesburg"/>
+ </Workout>
+</HealthData>
