@@ -47,10 +47,13 @@ fail silently belongs outside the model — a test, a CI check, or a hook.
 
 ## Architecture (detail in docs/architecture.md)
 - Phase 1 (done): export.xml → streaming parser → SQLite → analysis/report.
-- Phase 2 (now): SQLite → read-only MCP server → Claude Code.
+- Phase 2 (now): SQLite → MCP server → Claude Code. It reads Apple's data
+  read-only and keeps a training journal.
 - Later: HealthKit iOS collector.
-- Data model: `workouts` + `samples` (raw-ish), `workout_feedback` (decoupled,
-  our schema), `ingestions` (provenance). Import is idempotent.
+- Data model: `workouts` + `samples` (raw-ish, rebuilt from the export);
+  `ingestions` (provenance) is planned, not built. Import is idempotent. The training journal
+  (`journal.py`), entered by hand, lives in its own file, `data/journal.sqlite`,
+  so rebuilding the health database never erases it.
 - Data facts (HealthKit Export v14): active energy comes from a `WorkoutStatistics`
   child (type=ActiveEnergyBurned, sum), not a Workout attribute; per-workout HR is
   computed from HeartRate records in the workout's time window when no
@@ -61,6 +64,9 @@ fail silently belongs outside the model — a test, a CI check, or a hook.
   (stdlib xml/sqlite3; MCP SDK in Phase 2); dev: pytest. src/ layout.
 - Run things via uv: `uv run pytest`, `uv run python -m ...`.
 - Conventional Commits: type(scope): subject. Small, reviewable commits.
-- MCP server is read-only; no tool that modifies or deletes source data.
+- The MCP server never changes Apple-derived data: it opens the health
+  database read-only, and no tool modifies or deletes it. Its one write is the
+  training journal, which is append-only: a tool may add an entry, never change
+  or delete one. Nothing may tell Claude to delete or rebuild the journal.
 - The global ~/.claude/CLAUDE.md still applies (Design by Contract, F.I.R.S.T.
   tests, meaningful names, "where a lesson goes").

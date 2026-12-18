@@ -14,6 +14,8 @@ Public API:
 - ``connect(path)``                 -> open a connection
 - ``connect_read_only(path)``       -> open an existing database for reading only, at
   this code's schema version (for the report and the MCP server)
+- ``open_read_only(path)``          -> the version-neutral half of that, shared with
+  ``journal.connect_read_only``: the connection and the version the file records
 - ``init_schema(conn)``             -> create tables if absent; refuses a database
   built at another version with ``SchemaVersionError`` (see ``SCHEMA_VERSION``)
 - ``workout_id(workout)``           -> the stable hash id
@@ -62,15 +64,16 @@ class SchemaVersionError(Exception):
     with an obscure SQL error. Everything in the database is derived from the export,
     so the remedy is to delete the database file and import again.
 
-    That remedy holds only while every table is rebuilt from the export. A table of
-    data entered by hand (the planned ``workout_feedback``) would be lost by it, so
-    adding one needs a real migration first; a test in tests/test_schema.py fails when
-    a table outside the derived set appears, as the reminder.
+    That remedy holds only while every table in this database is rebuilt from the
+    export. So data entered by hand lives elsewhere: the training journal has a file
+    of its own (``journal.py``), keyed by date rather than by workout id, which
+    neither this remedy nor the import's mirror touches. A table of hand-entered data
+    added here would be lost by it; a test in tests/test_schema.py fails when a table
+    outside the derived set appears, as the reminder.
 
-    The import's mirror needs the same thought (``replace_workouts``): it deletes a
-    workout the newer export lacks, and gives an edited one a new id, so notes keyed
-    by workout id would come loose from their session. So does every message that
-    gives ``REBUILD_ADVICE``: today it costs nothing, and then it would cost the notes.
+    The import's mirror (``replace_workouts``) is why the journal is not keyed by
+    workout id: it deletes a workout the newer export lacks, and gives an edited one a
+    new id, so an entry keyed only by id would come loose from its session.
     """
 
     def __init__(self, found: int, expected: int) -> None:
@@ -125,6 +128,29 @@ def connect_read_only(path: str | PathLike[str]) -> sqlite3.Connection:
     """Open the existing database at ``path`` for reading only.
 
     For code that must never change the data, such as the report and the MCP server.
+    It opens the file with ``open_read_only``, whose postconditions hold, and then
+    refuses any schema version but ``SCHEMA_VERSION``.
+
+    Raises:
+    - ``FileNotFoundError`` and ``sqlite3.DatabaseError`` as ``open_read_only`` does;
+    - ``SchemaVersionError`` when the database is at another version than
+      ``SCHEMA_VERSION``. An empty file is at version 0, so it is refused too, with
+      the same remedy: import again. The connection is closed first.
+    """
+    conn, found = open_read_only(path)
+    if found != SCHEMA_VERSION:
+        conn.close()
+        raise SchemaVersionError(found, SCHEMA_VERSION)
+    return conn
+
+
+def open_read_only(path: str | PathLike[str]) -> tuple[sqlite3.Connection, int]:
+    """Open the existing SQLite file at ``path`` for reading only, and return the
+    connection with the schema version the file records (``PRAGMA user_version``),
+    unjudged.
+
+    This is the shared half of ``connect_read_only`` and ``journal.connect_read_only``,
+    each of which refuses any version but its own. Call one of those instead.
 
     Postconditions:
     - SQLite refuses every write to the database. ``mode=ro`` covers the main file
@@ -144,12 +170,9 @@ def connect_read_only(path: str | PathLike[str]) -> sqlite3.Connection:
     Raises:
     - ``FileNotFoundError`` when nothing exists at ``path`` (``connect`` would
       quietly create an empty database there);
-    - ``SchemaVersionError`` when the database is at another version than
-      ``SCHEMA_VERSION``. An empty file is at version 0, so it is refused too, with
-      the same remedy: import again;
     - ``sqlite3.DatabaseError`` when the file is not a SQLite database, or SQLite
       cannot read it (busy, or left mid-write by an interrupted import). The
-      connection is closed first in every case.
+      connection is closed first.
     """
     file = Path(path)
     if not file.is_file():
@@ -161,10 +184,7 @@ def connect_read_only(path: str | PathLike[str]) -> sqlite3.Connection:
     except sqlite3.DatabaseError:
         conn.close()
         raise
-    if found != SCHEMA_VERSION:
-        conn.close()
-        raise SchemaVersionError(found, SCHEMA_VERSION)
-    return conn
+    return conn, found
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
@@ -262,9 +282,9 @@ def _row_values(workout: Workout) -> tuple:
 # The remedy for an unreadable timestamp or time zone, which only a database written
 # elsewhere can hold: this code writes only readable ones, so a rebuild clears them.
 # Not for a heart-rate value: a non-finite one can come from the export itself (#16),
-# and a rebuild brings it back. Everything stored is derived from the export, so
-# rebuilding loses nothing; that stops being true once hand-entered data exists (see
-# ``SchemaVersionError``).
+# and a rebuild brings it back. Everything stored here is derived from the export, so
+# rebuilding loses nothing; the hand-entered training journal is in a file of its own
+# (see ``SchemaVersionError``).
 REBUILD_ADVICE = "delete the database and import again to rebuild it"
 
 
