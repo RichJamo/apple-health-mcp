@@ -597,4 +597,21 @@ def recent_sessions_from_db(
     Raises ``MalformedRecordError`` as ``load_workouts``, ``local_start`` and
     ``readings_around`` do, naming no stored value.
     """
-    raise NotImplementedError("Phase 2: implement against tests/test_recent_sessions.py")
+    if days < 1:
+        raise ValueError("days must be at least 1")
+    first_day = today - timedelta(days=days - 1)
+
+    sessions = distinct_sessions(load_workouts(conn), heart_rate_counts_by_source(conn))
+    in_window = [s for s in sessions if first_day <= local_start(s).date() <= today]
+    newest_first = sorted(in_window, key=lambda s: (s.start, s.id), reverse=True)
+    return [
+        SessionSummary(
+            id=session.id,
+            activity_type=session.activity_type,
+            local_start=local_start(session),
+            minutes=_session_minutes(session),
+            active_energy_kcal=session.active_energy_kcal,
+            heart_rate=heart_rate_summary(session, readings_around(conn, session)),
+        )
+        for session in newest_first
+    ]

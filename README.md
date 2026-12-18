@@ -1,8 +1,9 @@
 # apple-health-mcp
 
 Ask an AI agent about your own Apple Health data, while the export and the database stay
-on your machine. The server gives the agent only weekly training figures, and those do
-go to its AI provider (see the [privacy model](#privacy-model)).
+on your machine. The server gives the agent only training figures (weekly totals and
+recent sessions), and those do go to its AI provider (see the
+[privacy model](#privacy-model)).
 
 apple-health-mcp imports an Apple Health export into a local SQLite database and
 answers questions from AI agents such as Claude Code through a read-only
@@ -12,8 +13,8 @@ rate recover afterwards?
 
 **Status: a working learning pilot for one user, Phase 2 of 5.** The import and the
 training summary work end to end on a real multi-year export, and Claude Code answers
-questions about it through the MCP server. The server has its first tool, weekly
-training; more tools are next — see the [roadmap](#roadmap).
+questions about it through the MCP server. The server has two tools, weekly training
+and recent sessions; a training journal is next — see the [roadmap](#roadmap).
 
 ![A column chart of training minutes per week, mid-October to the end of November](docs/images/weekly-training-chart.png)
 
@@ -100,8 +101,10 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
        python -m apple_health_mcp.server
    ```
 
-   It offers one tool, `weekly_training`, which returns the same weekly figures as the
-   report. Read the privacy model below first.
+   It offers two read-only tools. `weekly_training` returns the same weekly figures as
+   the report. `recent_sessions` lists the last few days' sessions, newest first, each
+   with its duration, active energy, heart rate and recovery. Read the privacy model
+   below first.
 
 ## Privacy model
 
@@ -109,7 +112,9 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
   project uploads neither.
 - What a tool returns does leave your machine: it goes to the agent, and so to its AI
   provider. `weekly_training` returns, per week, the sessions, minutes, active energy
-  and activity types, for up to 520 weeks.
+  and activity types, for up to 520 weeks. `recent_sessions` returns, per session for
+  up to 365 days, its id, local date and start time, activity, minutes, active energy,
+  average and peak heart rate, and recovery figures.
 - The server limits only its own tools. An agent that can read files or run commands
   could open `data/` or `exports/` directly, so deny it access to both, and to the
   report command, in its own settings.
@@ -135,7 +140,7 @@ taught us) are in [docs/architecture.md](docs/architecture.md).
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Export → streaming parser → SQLite → training summary | done |
-| 2 | Read-only MCP server for Claude Code | first tool done |
+| 2 | Read-only MCP server for Claude Code | two tools done; training journal next |
 | 3 | Native HealthKit iOS collector, so no manual export | later |
 | 4 | End to end: Watch → iPhone → Mac → agent | later |
 | 5 | Packaged open-source release | later |

@@ -43,8 +43,8 @@ Public API:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Generator
+from contextlib import closing, contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Annotated
@@ -54,7 +54,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from apple_health_mcp.analyze import WeekSummary, pad_to_week_of, weekly_summary_from_db
+from apple_health_mcp.analyze import (
+    SessionSummary,
+    WeekSummary,
+    pad_to_week_of,
+    recent_sessions_from_db,
+    weekly_summary_from_db,
+)
 from apple_health_mcp.db import SchemaVersionError, connect_read_only
 from apple_health_mcp.report import activity_label
 
@@ -69,7 +75,8 @@ DEFAULT_DAYS = 14
 
 
 def build_server(db_path: Path, *, today: Callable[[], date] = date.today) -> MCPServer:
-    """An ``MCPServer`` named "apple-health" with exactly one tool, ``weekly_training``.
+    """An ``MCPServer`` named "apple-health" with two read-only tools,
+    ``weekly_training`` and ``recent_sessions``.
 
     Building it opens nothing; ``db_path`` need not exist yet (a call then reports
     that there is no database).
@@ -100,10 +107,7 @@ def build_server(db_path: Path, *, today: Callable[[], date] = date.today) -> MC
       and may have a shell: the remedy for one deletes the database, and the report
       can print a workout's id or the weekly table into the conversation.
 
-    SPEC, not built yet (Rich implements it against
-    tests/test_server_recent_sessions.py, then updates this docstring's first line,
-    which says "exactly one tool"). The tool ``recent_sessions(days: int =
-    DEFAULT_DAYS)``:
+    The tool ``recent_sessions(days: int = DEFAULT_DAYS)``:
     - ``days`` is 1 to ``MAX_DAYS``, stated in the input schema as for ``weeks``.
     - Annotated read-only.
     - Its description tells Claude what one entry means: one session (a session
@@ -154,25 +158,70 @@ def build_server(db_path: Path, *, today: Callable[[], date] = date.today) -> MC
           that week has a figure (null is not 0);
         - sessions_by_type: sessions per activity, such as {"Surfing Sports": 2}.
         """
-        try:
+        with _errors_in_plain_words():
             with closing(connect_read_only(db_path)) as conn:
                 summary = weekly_summary_from_db(conn)
             shown = pad_to_week_of(summary, today())[-weeks:]
             return {"weeks": [_week_as_dict(week) for week in shown]}
-        except FileNotFoundError:
-            raise ToolError(
-                "No health database yet. Ask the owner to import an export themselves; don't look for or import one for them."
-            ) from None
-        except SchemaVersionError:
-            raise ToolError(
-                "The health database was built by a different version. Ask the owner to rebuild it themselves; don't delete or import anything for them."
-            ) from None
-        except Exception:
-            raise ToolError(
-                "The health database holds something this tool can't read. Ask the owner to run the report themselves, outside this session; don't run it for them."
-            ) from None
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    def recent_sessions(
+        days: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=MAX_DAYS,
+                description="How many days to look back, counting today as the first.",
+            ),
+        ] = DEFAULT_DAYS,
+    ) -> dict:
+        """Recent training sessions, newest first, from the owner's Apple Health data.
+
+        One entry per session that started in the last `days` days, by the local
+        date where it happened, ending today. A session recorded by both the Watch
+        and an app appears once. Each entry gives:
+        - id: the session's id, for referring to it later;
+        - date and start_time: local, as YYYY-MM-DD and HH:MM;
+        - activity: such as "Running" or "Yoga";
+        - minutes: its duration, in whole minutes;
+        - active_energy_kcal: its active energy, or null when unknown (null is not 0);
+        - heart_rate: average_bpm and peak_bpm (Apple's figures); measured_recovery_bpm,
+          the drop from the peak to the heart rate one minute after the end (it reads
+          high when the peak came early or the workout was ended late); and
+          apple_recovery_estimate_bpm, Apple's own one-minute figure, an estimate.
+          Each is null when there is nothing to base it on.
+        """
+        with _errors_in_plain_words():
+            with closing(connect_read_only(db_path)) as conn:
+                sessions = recent_sessions_from_db(conn, today=today(), days=days)
+            return {"sessions": [_session_as_dict(session) for session in sessions]}
 
     return server
+
+
+@contextmanager
+def _errors_in_plain_words() -> Generator[None, None, None]:
+    """Turn any failure inside the block into one of three fixed ``ToolError``
+    messages, the only error text a tool sends (see the module's rules).
+
+    ``from None`` keeps the original exception out of the ``ToolError``, so the SDK
+    neither shows it to Claude nor logs its traceback. A ``ToolError`` raised inside
+    the block would itself become the "can't read" message, so tools raise none.
+    """
+    try:
+        yield
+    except FileNotFoundError:
+        raise ToolError(
+            "No health database yet. Ask the owner to import an export themselves; don't look for or import one for them."
+        ) from None
+    except SchemaVersionError:
+        raise ToolError(
+            "The health database was built by a different version. Ask the owner to rebuild it themselves; don't delete or import anything for them."
+        ) from None
+    except Exception:
+        raise ToolError(
+            "The health database holds something this tool can't read. Ask the owner to run the report themselves, outside this session; don't run it for them."
+        ) from None
 
 
 def _week_as_dict(week: WeekSummary) -> dict:
@@ -188,6 +237,31 @@ def _week_as_dict(week: WeekSummary) -> dict:
             activity_label(kind): count for kind, count in week.sessions_by_type.items()
         },
     }
+
+
+def _session_as_dict(session: SessionSummary) -> dict:
+    """One session as the JSON Claude receives: local date and time, a readable
+    activity name, and whole numbers, null where a figure is unknown."""
+    heart_rate = session.heart_rate
+    return {
+        "id": session.id,
+        "date": session.local_start.date().isoformat(),
+        "start_time": session.local_start.strftime("%H:%M"),
+        "activity": activity_label(session.activity_type),
+        "minutes": round(session.minutes),
+        "active_energy_kcal": _whole_or_none(session.active_energy_kcal),
+        "heart_rate": {
+            "average_bpm": _whole_or_none(heart_rate.average_bpm),
+            "peak_bpm": _whole_or_none(heart_rate.peak_bpm),
+            "measured_recovery_bpm": _whole_or_none(heart_rate.measured_recovery_bpm),
+            "apple_recovery_estimate_bpm": _whole_or_none(heart_rate.apple_recovery_estimate_bpm),
+        },
+    }
+
+
+def _whole_or_none(figure: float | None) -> int | None:
+    """``figure`` rounded to a whole number; ``None`` stays ``None`` (unknown, not 0)."""
+    return None if figure is None else round(figure)
 
 
 def main(argv: list[str] | None = None) -> None:

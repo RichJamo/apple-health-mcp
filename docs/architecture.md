@@ -21,7 +21,7 @@ their data, modular and testable components.
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Manual export → streaming parser → SQLite → analysis/report | done |
-| 2 | SQLite → read-only MCP server → Claude Code | working: first tool, `weekly_training`, answers in Claude Code; more tools next |
+| 2 | SQLite → read-only MCP server → Claude Code | working: `weekly_training` and `recent_sessions` answer in Claude Code; training journal next |
 | 3 | Native HealthKit iOS collector (incremental sync) | later |
 | 4 | End-to-end: Watch → iOS app → Mac DB → MCP → agent | later |
 | 5 | Open-source release (docs, CI, licence, sample data, hardening review) | later |
