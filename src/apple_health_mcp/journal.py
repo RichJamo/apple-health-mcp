@@ -152,7 +152,10 @@ def _set_up(conn: sqlite3.Connection) -> None:
     empty file, and after a killed process SQLite's ``journal.sqlite-journal`` beside
     it), never a table at version 0 that every later call would refuse. A reader takes
     an empty journal as nothing logged, and the next call here sets it up and clears
-    the leftover file.
+    the leftover file. One narrower window remains: a stop during the commit itself
+    can leave pages written with the leftover file beside them, which a read-only
+    reader cannot roll back, so it raises ``sqlite3.OperationalError`` until the next
+    call here rolls the file back and sets it up.
     """
     if _version(conn) == JOURNAL_SCHEMA_VERSION:
         return  # the usual case: set up already, and nothing is written

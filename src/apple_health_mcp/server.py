@@ -214,7 +214,7 @@ def build_server(
            "logged_utc": "YYYY-MM-DDTHH:MM:SS+00:00"}
 
       ``{"entries": []}`` when nothing was logged in those days, or nothing ever
-      (no journal file yet, and none is created).
+      (no journal file yet, or an empty one; none is created).
     - On failure, raises ``ToolError`` with the journal's last two messages above.
     """
     server = MCPServer("apple-health")
