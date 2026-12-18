@@ -21,7 +21,7 @@ their data, modular and testable components.
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Manual export → streaming parser → SQLite → analysis/report | done |
-| 2 | SQLite → read-only MCP server → Claude Code | working: `weekly_training` and `recent_sessions` answer in Claude Code; training journal next |
+| 2 | SQLite → MCP server → Claude Code (read-only over Apple's data, plus a training journal) | working: `weekly_training`, `recent_sessions` and the training journal (`log_feedback`, `training_journal`); a workout video's details next |
 | 3 | Native HealthKit iOS collector (incremental sync) | later |
 | 4 | End-to-end: Watch → iOS app → Mac DB → MCP → agent | later |
 | 5 | Open-source release (docs, CI, licence, sample data, hardening review) | later |
@@ -36,9 +36,10 @@ of Strava's social side. The first front end is a chat: a Claude app connected t
 this server, used daily to ask for a session and to say how the last one went. So
 session-shaping logic lives in `analyze.py` as plain functions that the MCP tools
 wrap, and a later visual front end can reuse them. Phase 2 continues in this order:
-`recent_sessions` (the session feed), then a training journal (ratings and notes,
-the server's first write, kept in its own database file so a rebuild from the export
-never erases it), then a per-session detail view and fitness trends.
+`recent_sessions` (the session feed, done), the training journal (effort, notes and
+video links: the server's first write, kept in its own database file so a rebuild
+from the export never erases it; done), a workout video's title and description
+saved with its journal entry, then a per-session detail view and fitness trends.
 
 ## 3. Repository layout
 
@@ -56,7 +57,8 @@ apple-health-mcp/
     ingest.py                 # parse -> db, CLI entry
     analyze.py                # training-summary functions
     report.py                 # renders the summary, CLI
-    server.py                 # read-only MCP server over stdio, CLI
+    journal.py                # the training journal: its own SQLite file, append-only
+    server.py                 # MCP server over stdio, CLI
   tests/
     fixtures/                 # SYNTHETIC export.xml — committed, no real data
     test_*.py                 # one or more per module
@@ -119,8 +121,8 @@ data-free schema):
 4. **Apple duplicates some `MetadataEntry` lines.** De-dupe by key.
 5. **Strength is logged as HIIT.** Rich records home dumbbell strength as
    `HighIntensityIntervalTraining`, same bucket as cardio HIIT. The workout *type*
-   can't separate them; the `workout_feedback` layer (limiter = muscular vs cardio,
-   weights noted) is how we'll distinguish them later.
+   can't separate them; the training journal's note (what limited the session,
+   weights used) is how to tell them apart, in free text for now.
 6. **Duration leaves pauses out on Watch workouts.** On the real export, every Watch
    workout whose `duration` is more than a minute short of end minus start has pause
    events, and about three quarters of the Watch workouts with pause events are that
@@ -190,8 +192,9 @@ workout still raises Python's own error, which can quote raw text (tracked in #3
 
 ## 5. Data model (SQLite)
 
-Four tables keep raw-ish records separate from derived summaries and keep subjective
-feedback decoupled from Apple's schema.
+Raw-ish records stay separate from derived summaries, and subjective feedback stays
+out of Apple's schema altogether: the health database holds only what an export can
+rebuild, and the training journal has a file of its own.
 
 - **`workouts`** — `id` (stable hash of source key), `source_uuid`, `type`,
   `start_utc`, `end_utc`, `duration_s`, `tz`, `active_energy_kcal`
@@ -200,10 +203,17 @@ feedback decoupled from Apple's schema.
 - **`samples`** — time-series: `type`, `start_utc`, `end_utc` (equal to `start_utc`
   for an instant reading, later for a span), `value`, `unit`, `source_name`, nullable
   `workout_id`. Indexed on `(type, start_utc)`.
-- **`workout_feedback`** — our own schema, FK to `workouts.id`:
-  `difficulty_1_10`, `limiter` (muscular/cardio), `soreness`, `weights_note`,
-  `video_url`, `notes`, `created_utc`.
 - **`ingestions`** — provenance/dedup: `file_sha256`, `imported_utc`, counts.
+- **The training journal** — not in the health database but in `data/journal.sqlite`
+  beside it (`journal.py`), because it is the one store entered by hand: deleting and
+  re-importing the health database would erase it, and the import's mirror would
+  detach entries keyed by workout id. One table, `journal_entries`: `id` (the order
+  logged), `session_date` (the session's local date, the key), `logged_utc`, `effort`
+  (1 to 10, how hard it felt to the owner), `note`, `video_url`, and `session_id`, a
+  hint and not a foreign key, since a session's id changes when a preferred
+  recording arrives later. Each entry has an effort, a note or a video link.
+  Append-only: a correction is a newer entry, and readers take the newest. The file
+  has its own schema version; one at another version is refused, never rebuilt.
 
 **Idempotent import:** each row's `id` is a stable hash of its source key, inserted
 with `ON CONFLICT DO NOTHING`, so re-importing the same export never duplicates. **The import mirrors which rows the export holds:** after a
@@ -218,8 +228,9 @@ Everything stored is derived from the export, so this loses nothing the export s
 holds. Two guards stop a wrong file emptying the database: the root element must be
 `HealthData`, and an export with no workouts is refused while the database holds
 some. A partial export (a phone still syncing), or someone else's export, is not
-detected; it replaces what is stored until the right full export is imported. Before hand-entered `workout_feedback` arrives,
-decide what happens to a note when its workout is removed or re-keyed.
+detected; it replaces what is stored until the right full export is imported. A
+workout the mirror removes or re-keys leaves its journal entries in place: they are
+keyed on the session's date, in another file.
 
 **Source dedup:** the same metric can appear from the Watch, the iPhone and
 third-party apps. The rule for workouts is decided below, made explicit and
@@ -252,7 +263,8 @@ records are dropped as second recordings, and no Watch record is dropped.
 
 - Raw exports stay in gitignored `exports/`; never committed, never sent to an AI.
 - Only selected fields reach SQLite; only query results reach the MCP client / AI.
-- The MCP server is **read-only**; no tool can modify or delete source data.
+- The MCP server is **read-only** over the health database; no tool can modify or
+  delete source data. Its one write is the training journal, which it only adds to.
 - Tests use synthetic fixtures only. A fuller treatment lives in `docs/privacy.md`
   for the Phase 5 release.
 
