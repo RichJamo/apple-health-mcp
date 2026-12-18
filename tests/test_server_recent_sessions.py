@@ -10,16 +10,18 @@ The stdio test and the tool list live in tests/test_server.py.
 
 import json
 import logging
+import traceback
 from contextlib import closing
 from datetime import date
 from pathlib import Path
 
 import pytest
 from mcp import Client
+from mcp.server.mcpserver.exceptions import ToolError
 
 from apple_health_mcp.db import connect
 from apple_health_mcp.ingest import import_export, import_samples
-from apple_health_mcp.server import DEFAULT_DAYS, MAX_DAYS, build_server
+from apple_health_mcp.server import DEFAULT_DAYS, MAX_DAYS, _errors_in_plain_words, build_server
 
 pytestmark = pytest.mark.anyio
 
@@ -98,9 +100,10 @@ async def test_recent_sessions_is_offered_read_only_with_its_limits(tmp_path):
 
 
 async def test_a_week_of_sessions_as_claude_sees_them(tmp_path):
-    """Local date and start time, a readable activity, whole numbers throughout, and
-    null for each figure there is nothing to base on. Today's run appears once,
-    though the Watch and an app both recorded it."""
+    """Local date and start time, a readable activity, whole numbers throughout
+    (rounded, not cut: 300.6 kcal is 301, 25.4 bpm is 25), and null for each figure
+    there is nothing to base on. Today's run appears once, though the Watch and an
+    app both recorded it."""
     db = _database(tmp_path)
 
     sessions = _sessions(await _call(db, {"days": 7}))
@@ -112,7 +115,7 @@ async def test_a_week_of_sessions_as_claude_sees_them(tmp_path):
             "start_time": "06:00",
             "activity": "Running",
             "minutes": 30,
-            "active_energy_kcal": 300,
+            "active_energy_kcal": 301,
             "heart_rate": {
                 "average_bpm": 140,
                 "peak_bpm": 175,
@@ -155,9 +158,14 @@ async def test_no_workouts_gives_no_sessions(tmp_path):
 
 @pytest.mark.parametrize("days", [0, MAX_DAYS + 1])
 async def test_days_outside_the_limits_are_refused(tmp_path, days):
+    """Refused by the input schema, before the tool runs: the error is about
+    ``days``, not the "can't read" message the tool would give itself."""
     result = await _call(_database(tmp_path), {"days": days})
 
     assert result.is_error
+    text = result.content[0].text
+    assert "days" in text
+    assert "can't read" not in text
 
 
 async def test_each_call_reads_the_database_afresh(tmp_path):
@@ -252,6 +260,18 @@ async def test_an_unreadable_value_is_reported_without_quoting_it(tmp_path, capl
     )
     assert "Ask the owner" in result.content[0].text
     assert "don't run it" in result.content[0].text
+
+
+def test_the_original_error_is_marked_not_to_be_shown():
+    """The SDK sends and logs only a ToolError's message, so this guards the rest:
+    anything that formats the exception chain, such as a traceback, must leave the
+    original error (and the stored value it may quote) out. Shared by both tools."""
+    with pytest.raises(ToolError) as caught, _errors_in_plain_words():
+        raise ValueError(f"Invalid isoformat string: {BAD!r}")
+
+    assert caught.value.__cause__ is None
+    assert caught.value.__suppress_context__ is True
+    assert BAD not in "".join(traceback.format_exception(caught.value))
 
 
 async def test_a_file_that_is_not_a_database_is_reported_plainly(tmp_path, caplog):

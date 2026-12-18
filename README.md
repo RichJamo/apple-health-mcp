@@ -102,9 +102,9 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
    ```
 
    It offers two read-only tools. `weekly_training` returns the same weekly figures as
-   the report. `recent_sessions` lists the last few days' sessions, newest first, each
-   with its duration, active energy, heart rate and recovery. Read the privacy model
-   below first.
+   the report. `recent_sessions` lists the sessions of the last 14 days by default (up
+   to a year), newest first, each with its duration, active energy, heart rate and
+   recovery. Read the privacy model below first.
 
 ## Privacy model
 

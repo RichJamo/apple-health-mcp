@@ -38,7 +38,7 @@
  <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="30" durationUnit="min"
           sourceName="Test Watch" startDate="2026-03-25 06:00:00 +0200" endDate="2026-03-25 06:30:00 +0200">
   <MetadataEntry key="HKTimeZone" value="Africa/Johannesburg"/>
-  <WorkoutStatistics type="HKQuantityTypeIdentifierActiveEnergyBurned" sum="300.4" unit="kcal"/>
+  <WorkoutStatistics type="HKQuantityTypeIdentifierActiveEnergyBurned" sum="300.6" unit="kcal"/>
   <WorkoutStatistics type="HKQuantityTypeIdentifierHeartRate" average="140.4" minimum="95" maximum="175" unit="count/min"/>
  </Workout>
  <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="29" durationUnit="min"

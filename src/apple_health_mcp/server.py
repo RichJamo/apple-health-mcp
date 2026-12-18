@@ -68,8 +68,9 @@ from apple_health_mcp.report import activity_label
 MAX_WEEKS = 520
 DEFAULT_WEEKS = 12
 
-# How far back recent_sessions may look, in days. A year is about 200 sessions at
-# four a week, and each one's heart-rate readings are read, so it stops there.
+# How far back recent_sessions may look, in days: a year, about 200 sessions at four
+# a week. Every call reads all workouts anyway (365 days took under half a second on
+# the real database, 2026-12-18), so the cap mainly bounds the size of the reply.
 MAX_DAYS = 365
 DEFAULT_DAYS = 14
 
@@ -104,8 +105,8 @@ def build_server(db_path: Path, *, today: Callable[[], date] = date.today) -> MC
         database holds something the tool can't read ("can't read") and to ask the
         owner to run the report.
       The last two also tell Claude not to do it itself. Claude reads these messages
-      and may have a shell: the remedy for one deletes the database, and the report
-      can print a workout's id or the weekly table into the conversation.
+      and may have a shell, and the remedy for one deletes the database: repairing
+      the database is the owner's call.
 
     The tool ``recent_sessions(days: int = DEFAULT_DAYS)``:
     - ``days`` is 1 to ``MAX_DAYS``, stated in the input schema as for ``weeks``.
@@ -185,7 +186,8 @@ def build_server(db_path: Path, *, today: Callable[[], date] = date.today) -> MC
         - activity: such as "Running" or "Yoga";
         - minutes: its duration, in whole minutes;
         - active_energy_kcal: its active energy, or null when unknown (null is not 0);
-        - heart_rate: average_bpm and peak_bpm (Apple's figures); measured_recovery_bpm,
+        - heart_rate: average_bpm (Apple's average, or else computed from the
+          readings) and peak_bpm (Apple's maximum); measured_recovery_bpm,
           the drop from the peak to the heart rate one minute after the end (it reads
           high when the peak came early or the workout was ended late); and
           apple_recovery_estimate_bpm, Apple's own one-minute figure, an estimate.
@@ -204,9 +206,12 @@ def _errors_in_plain_words() -> Generator[None, None, None]:
     """Turn any failure inside the block into one of three fixed ``ToolError``
     messages, the only error text a tool sends (see the module's rules).
 
-    ``from None`` keeps the original exception out of the ``ToolError``, so the SDK
-    neither shows it to Claude nor logs its traceback. A ``ToolError`` raised inside
-    the block would itself become the "can't read" message, so tools raise none.
+    The SDK (2.3) sends Claude only a ``ToolError``'s message and logs it at INFO
+    without a traceback, so the original exception never reaches either. ``from
+    None`` guards the rest: it marks the original as not to be shown, so anything
+    that formats the exception chain, such as a traceback, leaves it out. (It stays
+    on ``__context__``.) A ``ToolError`` raised inside the block would itself become
+    the "can't read" message, so tools raise none.
     """
     try:
         yield

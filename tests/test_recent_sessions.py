@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from apple_health_mcp import analyze
 from apple_health_mcp.analyze import HeartRateSummary, recent_sessions_from_db
 from apple_health_mcp.db import connect_read_only
 from apple_health_mcp.ingest import import_export, import_samples
@@ -99,7 +100,7 @@ def test_a_session_carries_its_own_figures(conn):
 
     assert session.local_start.isoformat() == "2026-03-25T06:00:00+02:00"
     assert session.minutes == 30.0
-    assert session.active_energy_kcal == 300.4
+    assert session.active_energy_kcal == 300.6
     assert session.heart_rate == HeartRateSummary(
         average_bpm=140.4,
         peak_bpm=175.0,
@@ -121,6 +122,49 @@ def test_missing_figures_are_none_not_zero(conn):
 
 def test_a_window_with_no_sessions_gives_an_empty_list(conn):
     assert recent_sessions_from_db(conn, today=date(2026, 4, 30), days=7) == []
+
+
+def test_sessions_that_start_together_come_in_descending_id_order(tmp_path):
+    """Two records from one source are never the same session, so a yoga and a walk
+    the Watch logged at the same moment are both kept. The tie is broken by id,
+    descending, so the order never depends on how the records were read."""
+    export = tmp_path / "same_start.xml"
+    export.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<!-- SYNTHETIC -->\n<HealthData>\n'
+        + "".join(
+            f' <Workout workoutActivityType="HKWorkoutActivityType{kind}" duration="20"'
+            ' durationUnit="min" sourceName="Test Watch"'
+            ' startDate="2026-03-24 07:00:00 +0200" endDate="2026-03-24 07:20:00 +0200">\n'
+            '  <MetadataEntry key="HKTimeZone" value="Africa/Johannesburg"/>\n </Workout>\n'
+            for kind in ("Yoga", "Walking")
+        )
+        + "</HealthData>\n",
+        encoding="utf-8",
+    )
+    db = tmp_path / "same_start.sqlite"
+    import_export(export, db)
+    with closing(connect_read_only(db)) as connection:
+        ids = [row[0] for row in connection.execute("SELECT id FROM workouts")]
+        sessions = recent_sessions_from_db(connection, today=TODAY, days=7)
+
+    assert [s.id for s in sessions] == sorted(ids, reverse=True)
+
+
+def test_readings_are_read_only_for_the_sessions_returned(conn, monkeypatch):
+    """Each session in the window costs a query for its readings, so sessions outside
+    it must not: one day back, only today's run is read."""
+    read_for = []
+    real_readings_around = analyze.readings_around
+
+    def counting_readings_around(connection, workout):
+        read_for.append(workout.id)
+        return real_readings_around(connection, workout)
+
+    monkeypatch.setattr(analyze, "readings_around", counting_readings_around)
+
+    (session,) = recent_sessions_from_db(conn, today=TODAY, days=1)
+
+    assert read_for == [session.id]
 
 
 @pytest.mark.parametrize("days", [0, -1])

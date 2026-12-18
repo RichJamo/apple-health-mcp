@@ -550,9 +550,12 @@ class SessionSummary:
     """One training session, as the session feed shows it.
 
     - ``id``: the id of the workout record that stands for the session (the one
-      ``distinct_sessions`` keeps). It stays the same when the same export, or a later
-      one, is imported again, unless Apple changes the workout's start, end, activity
-      or source.
+      ``distinct_sessions`` keeps). It stays the same on a re-import as long as that
+      same record still stands for the session. It changes when Apple changes the
+      workout's start, end, activity or source; when a later import adds a recording
+      ``distinct_sessions`` prefers (the Watch's, where only an app's was stored); and
+      when a schema change forces a rebuild. Anything keyed on it, such as a journal
+      entry, must allow for that.
     - ``activity_type``: Apple's type, such as "HKWorkoutActivityTypeRunning".
     - ``local_start``: the start in the zone the session was recorded in
       (``local_start``), so ``.date()`` is its local calendar day.
