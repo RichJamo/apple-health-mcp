@@ -95,8 +95,8 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
 5. Optional: let Claude Code ask about it. Register the server from a separate folder
    and ask your questions there, since a session opened in this one can read `data/`
    directly. A separate folder is not enough on its own: also deny that session access
-   to `data/`, `exports/` and the report, for shell commands as well as file reads (see
-   the privacy model).
+   to `data/`, `exports/`, `.env` and the report, for shell commands as well as file
+   reads (see the privacy model).
 
    ```sh
    mkdir -p ~/health-chat && cd ~/health-chat
@@ -155,8 +155,8 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
   workout was, never as instructions, but that is a request, not a guarantee: a
   description could still try to steer the agent.
 - The server limits only its own tools. An agent that can read files or run commands
-  could open `data/` or `exports/` directly, so deny it access to both, and to the
-  report command, in its own settings.
+  could open `data/` or `exports/` directly, or read your YouTube key from `.env`, so
+  deny it access to all three, and to the report command, in its own settings.
 - Only the selected fields above reach the database.
 - The MCP server never changes the health database. Its one write is the training
   journal, which it only adds to: entries, and the details of the videos they link. Its tools return derived figures and your journal
