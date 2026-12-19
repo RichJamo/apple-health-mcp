@@ -48,7 +48,9 @@ fail silently belongs outside the model — a test, a CI check, or a hook.
 ## Architecture (detail in docs/architecture.md)
 - Phase 1 (done): export.xml → streaming parser → SQLite → analysis/report.
 - Phase 2 (now): SQLite → MCP server → Claude Code. It reads Apple's data
-  read-only and keeps a training journal.
+  read-only and keeps a training journal, with the details of any YouTube workout
+  video logged (looked up via the YouTube Data API; the key is in a gitignored
+  `.env`, passed to the server by `uv run --env-file`).
 - Later: HealthKit iOS collector.
 - Data model: `workouts` + `samples` (raw-ish, rebuilt from the export);
   `ingestions` (provenance) is planned, not built. Import is idempotent. The training journal
@@ -61,12 +63,14 @@ fail silently belongs outside the model — a test, a CI check, or a hook.
 
 ## Conventions
 - uv-managed (pyproject.toml, uv.lock committed). Runtime deps minimal
-  (stdlib xml/sqlite3; MCP SDK in Phase 2); dev: pytest. src/ layout.
+  (stdlib xml/sqlite3/urllib; MCP SDK in Phase 2); dev: pytest. src/ layout.
+- Tests never reach the network: a local stand-in server or function answers in
+  place of YouTube.
 - Run things via uv: `uv run pytest`, `uv run python -m ...`.
 - Conventional Commits: type(scope): subject. Small, reviewable commits.
 - The MCP server never changes Apple-derived data: it opens the health
   database read-only, and no tool modifies or deletes it. Its one write is the
-  training journal, which is append-only: a tool may add an entry, never change
-  or delete one. Nothing may tell Claude to delete or rebuild the journal.
+  training journal, which is append-only: a tool may add an entry or a video's
+  details, never change or delete either. Nothing may tell Claude to delete or rebuild the journal.
 - The global ~/.claude/CLAUDE.md still applies (Design by Contract, F.I.R.S.T.
   tests, meaningful names, "where a lesson goes").

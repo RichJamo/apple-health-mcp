@@ -15,8 +15,9 @@ does my heart rate recover afterwards?
 **Status: a working learning pilot for one user, Phase 2 of 5.** The import and the
 training summary work end to end on a real multi-year export, and Claude Code answers
 questions about it through the MCP server. The server has four tools: weekly training,
-recent sessions, and a training journal it can add to and read back. Next, a workout
-video's details saved with its journal entry; see the [roadmap](#roadmap).
+recent sessions, and a training journal it can add to and read back, which keeps the
+title, channel and description of any YouTube workout video you log. See the
+[roadmap](#roadmap).
 
 ![A column chart of training minutes per week, mid-October to the end of November](docs/images/weekly-training-chart.png)
 
@@ -100,8 +101,11 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
    ```sh
    mkdir -p ~/health-chat && cd ~/health-chat
    claude mcp add apple-health -- uv run --directory /path/to/apple-health-mcp \
-       python -m apple_health_mcp.server
+       --env-file .env python -m apple_health_mcp.server
    ```
+
+   `--env-file .env` gives the server your YouTube API key (step 6). uv stops with an
+   error if the file is missing, so leave that option out if you skip step 6.
 
    It offers three read-only tools and one that writes. `weekly_training` returns the
    same weekly figures as the report. `recent_sessions` lists the sessions of the last
@@ -117,6 +121,20 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
    cannot be rebuilt from an export, so when you rebuild, delete only
    `data/health.sqlite`, and copy the journal somewhere safe if you want a backup.
 
+6. Optional: let the journal see what a workout video was. When you log a YouTube
+   link, the server asks YouTube for the video's title, channel and description and
+   keeps them in the journal, once per video, so Claude can tell what kind of workout
+   it was. This needs a YouTube Data API v3 key: create one in a Google Cloud project
+   with that API enabled, and restrict the key to it. Put it in `.env` at the top of
+   this repo, a file git ignores:
+
+   ```sh
+   YOUTUBE_API_KEY=your-key-here
+   ```
+
+   Each new video costs 1 unit of the key's free daily quota of 10,000. Without a
+   key, a video link is still logged, and Claude is told why its details are missing.
+
 ## Privacy model
 
 - The export and the database stay on your machine, and both are gitignored. This
@@ -126,14 +144,22 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
   and activity types, for up to 520 weeks. `recent_sessions` returns, per session for
   up to 365 days, its id, local date and start time, activity, minutes, active energy,
   average and peak heart rate, and recovery figures. `training_journal` returns your
-  journal entries (date, effort, note, video link, session id) for up to 365 days, and
-  `log_feedback` returns the entry it stored.
+  journal entries (date, effort, note, video link, session id) for up to 365 days, with
+  the details of their YouTube videos, and `log_feedback` returns the entry it stored.
+- One thing goes to another service. When you log a YouTube video the journal hasn't
+  seen, `log_feedback` sends YouTube the video's id, with your API key in a request
+  header, to look up its details. Nothing else is sent: no health figure and no
+  journal entry.
+- A video's title and description are written by whoever published it, and they
+  reach the agent. The tools tell the agent to use them only to tell what the
+  workout was, never as instructions, but that is a request, not a guarantee: a
+  description could still try to steer the agent.
 - The server limits only its own tools. An agent that can read files or run commands
   could open `data/` or `exports/` directly, so deny it access to both, and to the
   report command, in its own settings.
 - Only the selected fields above reach the database.
 - The MCP server never changes the health database. Its one write is the training
-  journal, which it only adds to. Its tools return derived figures and your journal
+  journal, which it only adds to: entries, and the details of the videos they link. Its tools return derived figures and your journal
   entries — never the export or a whole table of readings.
 - Tests use synthetic data only.
 
@@ -154,7 +180,7 @@ taught us) are in [docs/architecture.md](docs/architecture.md).
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Export → streaming parser → SQLite → training summary | done |
-| 2 | MCP server for Claude Code | four tools done, including the training journal; a workout video's details next |
+| 2 | MCP server for Claude Code | four tools done, including the training journal with YouTube video details |
 | 3 | Native HealthKit iOS collector, so no manual export | later |
 | 4 | End to end: Watch → iPhone → Mac → agent | later |
 | 5 | Packaged open-source release | later |
