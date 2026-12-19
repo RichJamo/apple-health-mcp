@@ -696,7 +696,8 @@ async def test_over_stdio_the_journal_lands_beside_the_db_argument(tmp_path):
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "apple_health_mcp.server", "--db", str(db)],
-        env=dict(os.environ),
+        # Without a YouTube key, should the shell have one: no test may reach YouTube.
+        env={name: value for name, value in os.environ.items() if name != "YOUTUBE_API_KEY"},
     )
 
     stderr_file = tmp_path / "stderr.txt"
