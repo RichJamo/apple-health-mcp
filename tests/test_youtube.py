@@ -285,8 +285,8 @@ def test_the_key_never_appears_in_an_error_or_its_traceback(youtube, status):
 
 @pytest.mark.parametrize("key", ["", "synthetic key", "synthetic-key\n", "synthetic\tkey", "kéy"])
 def test_a_key_not_shaped_like_one_is_refused_without_sending_it(youtube, key):
-    """A stray space or line break from .env would otherwise make the request fail
-    with an error that quotes the key."""
+    """Sent anyway, a line break would make the request fail with an error that
+    quotes the key, and a space would only have YouTube refuse it."""
     endpoint, answer = youtube
 
     with pytest.raises(VideoLookupError) as caught:

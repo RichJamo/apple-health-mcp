@@ -38,9 +38,9 @@ VIDEOS_ENDPOINT = "https://www.googleapis.com/youtube/v3/videos"
 LOOKUP_TIMEOUT_SECONDS = 5.0
 # Every YouTube video id is 11 characters from this set.
 VIDEO_ID_PATTERN = r"[A-Za-z0-9_-]{11}"
-# What a Google API key is made of. Anything else, such as a stray space or line break
-# from .env, is refused before sending: a header that can't be sent raises an error
-# that quotes it.
+# What a Google API key is made of. Anything else is refused before sending, such as
+# a stray line break from .env (a header holding one can't be sent, and the error
+# raised then quotes it) or a space (YouTube would only refuse the key).
 API_KEY_PATTERN = r"[A-Za-z0-9_-]+"
 
 # Hosts whose links name a video in the path or in ``?v=``; youtu.be is the short form.
@@ -79,7 +79,7 @@ MALFORMED_KEY = (
 )
 NO_SUCH_VIDEO = "YouTube has no public video with that id: it may be private, deleted or mistyped."
 REFUSED = "YouTube refused the request: the API key may be wrong or its daily quota used up."
-UNREACHABLE = "YouTube could not be reached, or answered with an error."
+UNREACHABLE = "YouTube could not be reached, answered with an error, or was too slow."
 UNEXPECTED_REPLY = "YouTube's reply was not in the expected form."
 
 
