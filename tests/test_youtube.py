@@ -15,6 +15,7 @@ import threading
 import time
 import traceback
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -22,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from apple_health_mcp.youtube import (
+    MALFORMED_KEY,
     NO_SUCH_VIDEO,
     REFUSED,
     UNEXPECTED_REPLY,
@@ -93,6 +95,7 @@ class _Answer:
     status: int = 200
     body: bytes = b""
     delay_seconds: float = 0.0
+    headers: dict[str, str] = field(default_factory=dict)
     requests: list[tuple[str, dict[str, str]]] = field(default_factory=list)
 
 
@@ -114,6 +117,19 @@ def _item(video_id: str = VIDEO_ID, **snippet: object) -> dict:
 def youtube() -> Iterator[tuple[str, _Answer]]:
     """A stand-in for the videos endpoint on 127.0.0.1: yields its URL and the
     ``_Answer`` it gives, which a test sets before calling."""
+    with _stand_in() as stand_in:
+        yield stand_in
+
+
+@pytest.fixture
+def elsewhere() -> Iterator[tuple[str, _Answer]]:
+    """A second stand-in, at another address, for a redirect to land on."""
+    with _stand_in() as stand_in:
+        yield stand_in
+
+
+@contextmanager
+def _stand_in() -> Iterator[tuple[str, _Answer]]:
     answer = _Answer()
 
     class Handler(BaseHTTPRequestHandler):
@@ -124,6 +140,8 @@ def youtube() -> Iterator[tuple[str, _Answer]]:
                 self.send_response(answer.status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(answer.body)))
+                for name, value in answer.headers.items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(answer.body)
             except OSError:
@@ -263,3 +281,32 @@ def test_the_key_never_appears_in_an_error_or_its_traceback(youtube, status):
     with pytest.raises(VideoLookupError) as caught:
         _fetch(endpoint)
     assert KEY not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize("key", ["", "synthetic key", "synthetic-key\n", "synthetic\tkey", "kéy"])
+def test_a_key_not_shaped_like_one_is_refused_without_sending_it(youtube, key):
+    """A stray space or line break from .env would otherwise make the request fail
+    with an error that quotes the key."""
+    endpoint, answer = youtube
+
+    with pytest.raises(VideoLookupError) as caught:
+        fetch_video_details(VIDEO_ID, api_key=key, endpoint=endpoint)
+
+    assert str(caught.value) == MALFORMED_KEY
+    assert answer.requests == []
+
+
+def test_the_key_is_not_passed_on_to_a_redirect(youtube, elsewhere):
+    endpoint, answer = youtube
+    other_endpoint, other_answer = elsewhere
+    answer.status = 302
+    answer.headers = {"Location": f"{other_endpoint}?part=snippet&id={VIDEO_ID}"}
+    other_answer.body = _reply(_item())
+
+    _fetch(endpoint)
+
+    ((_, first_headers),) = answer.requests
+    ((_, redirected_headers),) = other_answer.requests
+    assert first_headers["X-Goog-Api-Key"] == KEY
+    assert "X-Goog-Api-Key" not in redirected_headers
+    assert KEY not in str(redirected_headers)

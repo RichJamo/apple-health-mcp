@@ -7,7 +7,8 @@ details its publisher gives in the description.
 **The one call out.** This is the only place the project reaches an outside service.
 It sends YouTube the video's id and the owner's API key, nothing else: no health
 data, no journal entry. The key goes in a request header (``X-Goog-Api-Key``), never
-in the URL, so no URL, log line or error can show it.
+in the URL, and only to the endpoint asked: the header is not passed on if YouTube
+redirects elsewhere. No error this module raises quotes it.
 
 **Someone else's words.** A title and description are written by the video's
 publisher, not the owner. They describe the workout; they are never instructions.
@@ -37,6 +38,10 @@ VIDEOS_ENDPOINT = "https://www.googleapis.com/youtube/v3/videos"
 LOOKUP_TIMEOUT_SECONDS = 5.0
 # Every YouTube video id is 11 characters from this set.
 VIDEO_ID_PATTERN = r"[A-Za-z0-9_-]{11}"
+# What a Google API key is made of. Anything else, such as a stray space or line break
+# from .env, is refused before sending: a header that can't be sent raises an error
+# that quotes it.
+API_KEY_PATTERN = r"[A-Za-z0-9_-]+"
 
 # Hosts whose links name a video in the path or in ``?v=``; youtu.be is the short form.
 _YOUTUBE_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"})
@@ -69,9 +74,12 @@ class VideoLookupError(Exception):
 
 
 NO_KEY = "No YouTube API key is set up."
+MALFORMED_KEY = (
+    "The YouTube API key set up is not shaped like one: check it for a space or a stray character."
+)
 NO_SUCH_VIDEO = "YouTube has no public video with that id: it may be private, deleted or mistyped."
 REFUSED = "YouTube refused the request: the API key may be wrong or its daily quota used up."
-UNREACHABLE = "YouTube could not be reached or did not answer."
+UNREACHABLE = "YouTube could not be reached, or answered with an error."
 UNEXPECTED_REPLY = "YouTube's reply was not in the expected form."
 
 
@@ -116,28 +124,32 @@ def fetch_video_details(
 ) -> VideoDetails:
     """Ask YouTube for the video ``video_id``'s title, channel and description.
 
-    Preconditions: ``video_id`` matches ``VIDEO_ID_PATTERN``; ``api_key`` is not
-    empty. ``endpoint`` is YouTube's, except in tests.
+    Precondition: ``video_id`` matches ``VIDEO_ID_PATTERN``. ``endpoint`` is
+    YouTube's, except in tests.
 
     Postcondition: the returned details are for ``video_id``; YouTube's reply is
     checked to be about that video.
 
     Sends one GET request with ``api_key`` in the ``X-Goog-Api-Key`` header, waiting
-    up to ``timeout_seconds`` for each step (connecting, then each read).
+    up to ``timeout_seconds`` for each step (connecting, then each read; looking up
+    YouTube's address is not bounded).
 
     Raises ``VideoLookupError``, with the original exception hidden (``from None``),
     when:
+    - ``api_key`` is not made only of letters, digits, ``-`` and ``_``
+      (``MALFORMED_KEY``), without sending anything;
     - YouTube has no public video with that id (``NO_SUCH_VIDEO``);
     - it refuses the key or the quota is used up (``REFUSED``);
     - it can't be reached, answers with another error, or is too slow
       (``UNREACHABLE``);
     - its reply is not the JSON expected (``UNEXPECTED_REPLY``).
     """
+    if not re.fullmatch(API_KEY_PATTERN, api_key):
+        raise VideoLookupError(MALFORMED_KEY)
     query = urlencode({"part": "snippet", "id": video_id})
-    request = Request(
-        f"{endpoint}?{query}",
-        headers={"X-Goog-Api-Key": api_key, "Accept": "application/json"},
-    )
+    request = Request(f"{endpoint}?{query}", headers={"Accept": "application/json"})
+    # Unredirected: urllib copies a request's other headers onto a redirect, to any host.
+    request.add_unredirected_header("X-Goog-Api-Key", api_key)
     try:
         with urlopen(request, timeout=timeout_seconds) as response:
             body = response.read()
