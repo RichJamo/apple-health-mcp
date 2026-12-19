@@ -568,3 +568,67 @@ def test_a_reader_during_the_first_set_up_never_sees_another_version(tmp_path):
         writer.join()
 
     assert failures == []
+
+
+def test_an_upgrade_stopped_part_way_leaves_version_1_with_every_entry(tmp_path, monkeypatch):
+    """The upgrade runs in one transaction, so a stop before its commit leaves the
+    journal as version 1 left it, and the next log upgrades it."""
+    path = tmp_path / "journal.sqlite"
+    _version_1_journal(path, _entry(note="Synthetic: logged by version 1."))
+    rows_before = _raw_entries(path)
+    real_connect = sqlite3.connect
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            sqlite3, "connect", lambda target: real_connect(target, factory=_StopsAtTheStamp)
+        )
+        with pytest.raises(RuntimeError, match="stopped part-way"):
+            connect_for_writing(path)
+
+    assert _user_version(path) == 1
+    assert _raw_entries(path) == rows_before
+    assert _read(path) == [_entry(note="Synthetic: logged by version 1.")]
+
+    _log(path, _entry(effort=9))
+    assert _user_version(path) == JOURNAL_SCHEMA_VERSION
+    assert _raw_entries(path)[:1] == rows_before
+
+
+def test_two_writers_upgrading_at_once_both_succeed(tmp_path):
+    """As for two first writers: both find version 1, one upgrades, the other waits
+    for it and then finds the upgrade done."""
+    for round_number in range(20):
+        path = tmp_path / f"journal-{round_number}.sqlite"
+        _version_1_journal(path, _entry(effort=2))
+        start_together = threading.Barrier(2)
+        failures: list[BaseException] = []
+
+        def upgrading_write(effort: int, path=path, start_together=start_together) -> None:
+            start_together.wait()
+            try:
+                _log(path, _entry(effort=effort))
+            except BaseException as failure:  # collected, then asserted below
+                failures.append(failure)
+
+        writers = [threading.Thread(target=upgrading_write, args=(effort,)) for effort in (3, 4)]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join()
+
+        assert failures == []
+        assert _user_version(path) == JOURNAL_SCHEMA_VERSION
+        assert sorted(entry.effort for entry in _read(path)) == [2, 3, 4]
+
+
+def test_sqlites_own_tables_dont_stop_a_journal_being_opened(tmp_path):
+    """ANALYZE, which a SQLite browser may run, adds sqlite_stat1 to the file."""
+    path = tmp_path / "journal.sqlite"
+    _log(path, _entry())
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("ANALYZE")
+        tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master")}
+    assert "sqlite_stat1" in tables
+
+    _log(path, _entry(effort=3))
+
+    assert [entry.effort for entry in _read(path)] == [3, 7]

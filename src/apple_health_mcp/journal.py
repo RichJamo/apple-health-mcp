@@ -209,10 +209,12 @@ def _checked_version(conn: sqlite3.Connection) -> int:
     """
     # One statement, so the version and the tables are read at the same moment. Read
     # apart, another connection's set-up could commit in between, and the file would
-    # show version 0 with tables: a journal this function would refuse.
+    # show version 0 with tables: a journal this function would refuse. SQLite's own
+    # tables (named sqlite_*, such as sqlite_stat1, which ANALYZE adds) don't count.
     found, table_names = conn.execute(
         "SELECT user_version,"
-        " (SELECT json_group_array(name) FROM sqlite_master WHERE type = 'table')"
+        " (SELECT json_group_array(name) FROM sqlite_master"
+        "  WHERE type = 'table' AND name NOT GLOB 'sqlite_*')"
         " FROM pragma_user_version"
     ).fetchone()
     tables = frozenset(json.loads(table_names))
