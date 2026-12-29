@@ -49,8 +49,9 @@ fail silently belongs outside the model — a test, a CI check, or a hook.
 - Phase 1 (done): export.xml → streaming parser → SQLite → analysis/report.
 - Phase 2 (now): SQLite → MCP server → Claude Code. It reads Apple's data
   read-only and keeps a training journal, with the details of any YouTube workout
-  video logged (looked up via the YouTube Data API; the key is in a gitignored
-  `.env`, passed to the server by `uv run --env-file`).
+  video logged, directly or through a Tiff x Dan workout page (looked up via the
+  YouTube Data API; the key is in a gitignored `.env`, passed to the server by
+  `uv run --env-file`).
 - Later: HealthKit iOS collector.
 - Data model: `workouts` + `samples` (raw-ish, rebuilt from the export);
   `ingestions` (provenance) is planned, not built. Import is idempotent. The training journal
@@ -65,7 +66,7 @@ fail silently belongs outside the model — a test, a CI check, or a hook.
 - uv-managed (pyproject.toml, uv.lock committed). Runtime deps minimal
   (stdlib xml/sqlite3/urllib; MCP SDK in Phase 2); dev: pytest. src/ layout.
 - Tests never reach the network: a local stand-in server or function answers in
-  place of YouTube.
+  place of YouTube and Tiff x Dan.
 - Run things via uv: `uv run pytest`, `uv run python -m ...`.
 - Conventional Commits: type(scope): subject. Small, reviewable commits.
 - The MCP server never changes Apple-derived data: it opens the health

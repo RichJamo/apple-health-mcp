@@ -60,6 +60,7 @@ apple-health-mcp/
     report.py                 # renders the summary, CLI
     journal.py                # the training journal: its own SQLite file, append-only
     youtube.py                # a workout video's details, from the YouTube Data API
+    tiffxdan.py               # which YouTube video a Tiff x Dan workout page shows
     server.py                 # MCP server over stdio, CLI
   tests/
     fixtures/                 # SYNTHETIC export.xml — committed, no real data
@@ -220,9 +221,13 @@ rebuild, and the training journal has a file of its own.
   `videos`, keeps each YouTube video's `title`, `channel` and `description` once,
   keyed by `video_id`; an entry finds its row by the id read from its `video_url`,
   so a share link and a full link to one video share it. Rows are added when a video
-  is first logged, and never changed. The file has its own schema version (2 since
-  `videos`). Version 1 is upgraded by the next log, keeping every entry, and read as
-  it is until then. Any other version, or a file whose tables are not its version's
+  is first logged, and never changed. A third table, `page_videos`, remembers which
+  YouTube video a Tiff x Dan workout page shows (`page_url` as logged, `video_id`, read
+  from the page's schema.org `VideoObject`), so an entry linking the page finds the
+  video too; also added once, never changed. The file has its own schema version (3
+  since `page_videos`). Each version only adds tables, so an older journal is
+  upgraded by the next log, which creates what it lacks and keeps every row, and is
+  read as it is until then. Any other version, or a file whose tables are not its version's
   (the health database numbers its versions from 1 too), is refused, never rebuilt.
   A new file is set up in one transaction, so two first entries logged at once are
   both kept.
@@ -277,9 +282,10 @@ records are dropped as second recordings, and no Watch record is dropped.
 - Only selected fields reach SQLite; only query results reach the MCP client / AI.
 - The MCP server is **read-only** over the health database; no tool can modify or
   delete source data. Its one write is the training journal, which it only adds to.
-- Its one call out is to YouTube: when a logged entry links a video the journal
-  hasn't seen, it sends the video's id, with the API key in a header (the key lives
-  in a gitignored `.env`, passed in by `uv run --env-file`). A video's title and
+- Its calls out go to YouTube, when a logged entry links a video the journal hasn't
+  seen (the video's id, with the API key in a header; the key lives in a gitignored
+  `.env`, passed in by `uv run --env-file`), and to tiffxdan.com, for a workout page
+  it hasn't seen (a plain request for that public page, no key). A video's title and
   description are the publisher's words; the tools tell the agent never to take
   them as instructions, which is a request, not a guarantee.
 - Tests use synthetic fixtures only. A fuller treatment lives in `docs/privacy.md`

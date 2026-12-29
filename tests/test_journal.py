@@ -13,6 +13,8 @@ Four groups:
   5. video details — kept once per video and never changed; a version 1 journal is
      upgraded by the next log with every entry kept, and read as it is until then; a
      file at a journal version but with other tables is refused.
+  6. page videos — which video a workout page shows is remembered once and never
+     changed; a version 2 journal is upgraded to hold it, keeping its videos.
 
 Synthetic entries only, never real health data. "Today" is fixed.
 """
@@ -37,10 +39,12 @@ from apple_health_mcp.journal import (
     JournalEntry,
     JournalVersionError,
     add_entry,
+    add_page_video,
     add_video,
     connect_for_writing,
     connect_read_only,
     entries_between,
+    stored_page_videos,
     stored_videos,
 )
 from apple_health_mcp.youtube import VideoDetails
@@ -632,3 +636,90 @@ def test_sqlites_own_tables_dont_stop_a_journal_being_opened(tmp_path):
     _log(path, _entry(effort=3))
 
     assert [entry.effort for entry in _read(path)] == [3, 7]
+
+
+# --- 6. page videos, and the upgrade from version 2 ------------------------------------
+
+PAGE = "https://tiffxdan.com/workouts/synthetic-full-body"
+
+# Version 2's added table, exactly as that version created it.
+_VERSION_2_VIDEOS_TABLE = """
+    CREATE TABLE videos (
+        video_id     TEXT PRIMARY KEY,
+        title        TEXT NOT NULL,
+        channel      TEXT NOT NULL,
+        description  TEXT NOT NULL
+    )
+"""
+
+
+def _version_2_journal(path, *entries: JournalEntry, video: VideoDetails) -> None:
+    """A journal as version 2 left it: entries, one kept video, stamped 2."""
+    _version_1_journal(path, *entries)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(_VERSION_2_VIDEOS_TABLE)
+        conn.execute(
+            "INSERT INTO videos VALUES (?, ?, ?, ?)",
+            (video.video_id, video.title, video.channel, video.description),
+        )
+        conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+
+
+def _pages(path, page_urls) -> dict[str, str]:
+    with closing(connect_read_only(path)) as conn:
+        return stored_page_videos(conn, page_urls)
+
+
+def test_a_pages_video_is_remembered_once_and_never_changed(tmp_path):
+    path = tmp_path / "journal.sqlite"
+    with closing(connect_for_writing(path)) as conn:
+        add_page_video(conn, PAGE, "synthetic01")
+        add_page_video(conn, PAGE, "synthetic02")
+
+    assert _pages(path, [PAGE, "https://tiffxdan.com/workouts/never-looked"]) == {
+        PAGE: "synthetic01"
+    }
+    assert _pages(path, []) == {}
+
+
+def test_a_version_2_journal_is_upgraded_by_the_next_log_keeping_entries_and_videos(tmp_path):
+    path = tmp_path / "journal.sqlite"
+    _version_2_journal(path, _entry(video_url=VIDEO), video=_video())
+    rows_before = _raw_entries(path)
+
+    with closing(connect_for_writing(path)) as conn:
+        add_page_video(conn, PAGE, "synthetic01")
+
+    assert _user_version(path) == JOURNAL_SCHEMA_VERSION == 3
+    assert _raw_entries(path) == rows_before
+    assert _kept(path, ["synthetic01"]) == {"synthetic01": _video()}
+    assert _pages(path, [PAGE]) == {PAGE: "synthetic01"}
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_an_older_journal_reads_as_having_no_page_videos(tmp_path, version):
+    path = tmp_path / "journal.sqlite"
+    if version == 1:
+        _version_1_journal(path, _entry(video_url=PAGE))
+    else:
+        _version_2_journal(path, _entry(video_url=PAGE), video=_video())
+    before = path.read_bytes()
+
+    assert _read(path) == [_entry(video_url=PAGE)]
+    assert _pages(path, [PAGE]) == {}
+    assert path.read_bytes() == before
+
+
+def test_a_file_at_version_2_with_version_3s_tables_is_refused(tmp_path):
+    """Tables and version must agree both ways: here the tables are a later version's."""
+    path = tmp_path / "journal.sqlite"
+    _log(path, _entry())
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA user_version = 2")
+    before = path.read_bytes()
+
+    for connect_to in (connect_for_writing, connect_read_only):
+        with pytest.raises(JournalVersionError):
+            connect_to(path)
+    assert path.read_bytes() == before
