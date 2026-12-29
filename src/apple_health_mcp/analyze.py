@@ -20,6 +20,8 @@ Public API:
 - ``WeekSummary`` / ``weekly_summary(sessions)`` / ``weekly_summary_from_db(conn)``
                                            -> training per local week
 - ``pad_to_week_of(weeks, day)``            -> the same, with empty weeks up to ``day``
+- ``SessionSummary`` / ``recent_sessions_from_db(conn, *, today, days)``
+                                           -> the last ``days`` days' sessions, newest first
 
 Read-only: nothing here writes to the database.
 """
@@ -535,3 +537,84 @@ def pad_to_week_of(weeks: list[WeekSummary], day: date) -> list[WeekSummary]:
         padded.append(_summarise_week(week, []))
         week += timedelta(days=7)
     return padded
+
+
+# --- Recent sessions: the session feed --------------------------------------------------
+#
+# One entry per session, newest first: the list a training feed shows, and what a later
+# training journal attaches ratings and notes to (by ``id`` and local date).
+
+
+@dataclass(frozen=True)
+class SessionSummary:
+    """One training session, as the session feed shows it.
+
+    - ``id``: the id of the workout record that stands for the session (the one
+      ``distinct_sessions`` keeps). It stays the same on a re-import as long as that
+      same record still stands for the session. It changes when Apple changes the
+      workout's start, end, activity or source; when a later import adds a recording
+      ``distinct_sessions`` prefers (the Watch's, where only an app's was stored); and
+      when a schema change forces a rebuild. Anything keyed on it, such as a journal
+      entry, must allow for that.
+    - ``activity_type``: Apple's type, such as "HKWorkoutActivityTypeRunning".
+    - ``local_start``: the start in the zone the session was recorded in
+      (``local_start``), so ``.date()`` is its local calendar day.
+    - ``minutes``: its duration, as the weekly summary counts it: the duration its
+      source recorded (pauses left out on Apple Watch workouts), else start to end.
+    - ``active_energy_kcal``: Apple's figure, or ``None`` when the export had none.
+    - ``heart_rate``: ``heart_rate_summary`` of the session and its readings; each
+      figure is ``None`` when there is nothing to base it on.
+    """
+
+    id: str
+    activity_type: str
+    local_start: datetime
+    minutes: float
+    active_energy_kcal: float | None
+    heart_rate: HeartRateSummary
+
+
+def recent_sessions_from_db(
+    conn: sqlite3.Connection, *, today: date, days: int
+) -> list[SessionSummary]:
+    """The sessions of the last ``days`` local days, ending with ``today``, newest first.
+
+    Preconditions: the database was built by ``ingest``; ``today`` is a local calendar
+    date. Raises ``ValueError`` when ``days`` is less than 1 (never an empty list,
+    which would read as "no training").
+
+    Postconditions (checked by tests/test_recent_sessions.py):
+    - A session is included when its local start date (``local_start(...).date()``)
+      falls from ``today - (days - 1)`` to ``today``, both inclusive. So ``days=1`` is
+      today only, and a session dated after ``today`` is never included.
+    - One entry per session: it starts from ``distinct_sessions`` (with
+      ``heart_rate_counts_by_source``), so a session recorded by two sources appears
+      once, as the record ``distinct_sessions`` keeps.
+    - Newest first, by the moment each session started (then by ``id``, descending).
+      A session recorded in another zone sits where it happened in time, even when
+      its local date then reads out of order beside its neighbours.
+    - Each entry's ``heart_rate`` is ``heart_rate_summary(session,
+      readings_around(conn, session))``. Readings are read only for the sessions
+      returned, not for every stored workout.
+
+    Raises ``MalformedRecordError`` as ``load_workouts``, ``local_start`` and
+    ``readings_around`` do, naming no stored value.
+    """
+    if days < 1:
+        raise ValueError("days must be at least 1")
+    first_day = today - timedelta(days=days - 1)
+
+    sessions = distinct_sessions(load_workouts(conn), heart_rate_counts_by_source(conn))
+    in_window = [s for s in sessions if first_day <= local_start(s).date() <= today]
+    newest_first = sorted(in_window, key=lambda s: (s.start, s.id), reverse=True)
+    return [
+        SessionSummary(
+            id=session.id,
+            activity_type=session.activity_type,
+            local_start=local_start(session),
+            minutes=_session_minutes(session),
+            active_energy_kcal=session.active_energy_kcal,
+            heart_rate=heart_rate_summary(session, readings_around(conn, session)),
+        )
+        for session in newest_first
+    ]

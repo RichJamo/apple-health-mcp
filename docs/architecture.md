@@ -21,7 +21,7 @@ their data, modular and testable components.
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Manual export → streaming parser → SQLite → analysis/report | done |
-| 2 | SQLite → read-only MCP server → Claude Code | working: first tool, `weekly_training`, answers in Claude Code; more tools next |
+| 2 | SQLite → read-only MCP server → Claude Code | working: `weekly_training` and `recent_sessions` answer in Claude Code; training journal next |
 | 3 | Native HealthKit iOS collector (incremental sync) | later |
 | 4 | End-to-end: Watch → iOS app → Mac DB → MCP → agent | later |
 | 5 | Open-source release (docs, CI, licence, sample data, hardening review) | later |
@@ -29,6 +29,16 @@ their data, modular and testable components.
 Milestone 1: import selected workout data into SQLite and generate a meaningful
 training summary. Milestone 2: query that DB through a working MCP server from
 Claude Code. The iOS app does not start until both work.
+
+**Direction (2026-12-04): a personal "Strava Lite", chat first.** The aim is to see
+your own workout history, heart rate and energy over time, presented well, with none
+of Strava's social side. The first front end is a chat: a Claude app connected to
+this server, used daily to ask for a session and to say how the last one went. So
+session-shaping logic lives in `analyze.py` as plain functions that the MCP tools
+wrap, and a later visual front end can reuse them. Phase 2 continues in this order:
+`recent_sessions` (the session feed), then a training journal (ratings and notes,
+the server's first write, kept in its own database file so a rebuild from the export
+never erases it), then a per-session detail view and fitness trends.
 
 ## 3. Repository layout
 

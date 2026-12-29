@@ -128,14 +128,15 @@ def _weeks(result) -> list[dict]:
 # --- what Claude sees before calling ---------------------------------------------------
 
 
-async def test_the_server_offers_exactly_one_read_only_tool(tmp_path):
-    """Claude reads this list when the session starts. The read-only hint lets a
-    client know the tool changes nothing; the schema tells Claude the limits on
-    weeks before it calls."""
+async def test_weekly_training_is_offered_read_only_with_its_limits(tmp_path):
+    """Claude reads the tool list when the session starts. The read-only hint lets a
+    client know weekly_training changes nothing; the schema tells Claude the limits
+    on weeks before it calls. recent_sessions has the same test in
+    tests/test_server_recent_sessions.py."""
     async with Client(build_server(tmp_path / "health.sqlite")) as client:
         tools = (await client.list_tools()).tools
 
-    (tool,) = tools
+    (tool,) = [t for t in tools if t.name == "weekly_training"]
     assert tool.name == "weekly_training"
     assert tool.annotations is not None and tool.annotations.read_only_hint is True
     assert "week" in (tool.description or "").lower()
@@ -318,7 +319,7 @@ async def test_the_server_runs_over_stdio_as_claude_code_starts_it(tmp_path, cap
             names = [tool.name for tool in (await client.list_tools()).tools]
             result = await client.call_tool("weekly_training", {"weeks": 1})
 
-    assert names == ["weekly_training"]
+    assert sorted(names) == ["recent_sessions", "weekly_training"]
     (week,) = _weeks(result)  # the current week, whatever today is
     assert set(week) == set(_ALL_WEEKS[0])
     assert "Failed to parse JSONRPC message" not in caplog.text
