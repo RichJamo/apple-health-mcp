@@ -42,6 +42,8 @@ Public API:
 - ``entries_between(conn, first_day, last_day)`` -> those days' entries, newest first
 - ``add_video(conn, video)``           -> keep a video's details, unless already kept
 - ``stored_videos(conn, video_ids)``   -> the kept details of those videos, by id
+- ``add_page_video(conn, page_url, video_id)`` -> remember which video a page shows
+- ``stored_page_videos(conn, page_urls)`` -> the remembered videos of those pages
 """
 
 from __future__ import annotations
@@ -64,17 +66,21 @@ JOURNAL_FILE_NAME = "journal.sqlite"
 # at another version must never be deleted and rebuilt: nothing could rebuild it.
 # Changing its shape needs a migration that keeps every entry. The versions so far:
 # 1. ``journal_entries`` only.
-# 2. adds ``videos``. A version 1 journal is upgraded by the next ``connect_for_writing``,
-#    and until then reads as one with no video details.
-JOURNAL_SCHEMA_VERSION = 2
-_VERSION_BEFORE_VIDEOS = 1
+# 2. adds ``videos``.
+# 3. adds ``page_videos``: which YouTube video a workout page (such as a Tiff x Dan
+#    page) shows, for a link that names no video itself.
+# Each version only adds tables. An older journal is upgraded by the next
+# ``connect_for_writing``, which creates the tables it lacks, and until then reads as
+# one with nothing in them.
+JOURNAL_SCHEMA_VERSION = 3
 
 # The tables each version holds. A file is taken for a journal only when its tables
 # are exactly its version's: the version number alone can't tell, as the health
 # database numbers its own versions from 1 too.
 _TABLES_AT_VERSION = {
-    _VERSION_BEFORE_VIDEOS: frozenset({"journal_entries"}),
-    JOURNAL_SCHEMA_VERSION: frozenset({"journal_entries", "videos"}),
+    1: frozenset({"journal_entries"}),
+    2: frozenset({"journal_entries", "videos"}),
+    3: frozenset({"journal_entries", "videos", "page_videos"}),
 }
 
 EFFORT_MIN = 1
@@ -143,15 +149,15 @@ def connect_for_writing(path: str | PathLike[str]) -> sqlite3.Connection:
 
     Precondition: the folder ``path`` names a file in exists; it is not created.
 
-    Postconditions: the ``journal_entries`` and ``videos`` tables exist and the file
-    records ``JOURNAL_SCHEMA_VERSION``. A journal at version 1 has had ``videos``
-    added, every entry kept as it was. Opening a journal already at the current
+    Postconditions: the current version's tables exist and the file records
+    ``JOURNAL_SCHEMA_VERSION``. An older journal has had the tables it lacked added,
+    every entry and row kept as it was. Opening a journal already at the current
     version writes nothing to it.
 
     Raises, after closing the connection:
     - ``JournalVersionError`` for any file but a new or empty one (version 0, no
-      tables), which is set up, and a journal at version 1 or the current version,
-      each holding exactly its version's tables. The file is left as it was. This
+      tables), which is set up, and a journal at a version in ``_TABLES_AT_VERSION``
+      holding exactly that version's tables. The file is left as it was. This
       also refuses the health database, should the two paths ever be the same.
     - ``sqlite3.DatabaseError`` when the file is not a SQLite database or cannot be
       opened (``sqlite3.OperationalError``, a subclass, for a missing folder).
@@ -166,16 +172,16 @@ def connect_for_writing(path: str | PathLike[str]) -> sqlite3.Connection:
 
 
 def _set_up(conn: sqlite3.Connection) -> None:
-    """Create the tables and stamp the version in a new journal; upgrade one at
-    version 1; accept one already at ``JOURNAL_SCHEMA_VERSION`` untouched; refuse
+    """Create the tables and stamp the version in a new journal; upgrade an older
+    one; accept one already at ``JOURNAL_SCHEMA_VERSION`` untouched; refuse
     anything else.
 
     A new or older journal is checked and set up in one transaction that holds the
     write lock from its start (``BEGIN IMMEDIATE``). So two connections setting up the
     same file at once take turns, and the second finds it done, rather than both
     creating a table. The second waits for the lock up to ``sqlite3.connect``'s
-    timeout, 5 seconds. An upgrade stopped part-way rolls back to version 1 with its
-    entries intact. A first set-up stopped part-way rolls back to an empty journal (an
+    timeout, 5 seconds. An upgrade stopped part-way rolls back to the version it
+    started from, with everything in it intact. A first set-up stopped part-way rolls back to an empty journal (an
     empty file, and after a killed process SQLite's ``journal.sqlite-journal`` beside
     it), never a table at version 0 that every later call would refuse. A reader takes
     an empty journal as nothing logged, and the next call here sets it up and clears
@@ -226,17 +232,17 @@ def _checked_version(conn: sqlite3.Connection) -> int:
 
 
 def _create_or_upgrade(conn: sqlite3.Connection) -> None:
-    """Inside ``_set_up``'s transaction: create both tables in an empty journal, or add
-    ``videos`` to one at version 1, then stamp the version; do nothing if another
-    connection did so first; refuse any other file."""
+    """Inside ``_set_up``'s transaction: create the tables the journal lacks (all of
+    them in an empty one), then stamp the version; do nothing if another connection
+    did so first; refuse any other file. Existing tables and rows are left exactly as
+    they are."""
     found = _checked_version(conn)
     if found == JOURNAL_SCHEMA_VERSION:
         return  # another connection set it up while this one waited for the lock
-    if found == _VERSION_BEFORE_VIDEOS:
-        _create_videos_table(conn)  # its entries are left exactly as they are
-    else:  # 0: empty
-        _create_entries_table(conn)
-        _create_videos_table(conn)
+    present = _TABLES_AT_VERSION.get(found, frozenset())  # none at version 0
+    for table, create in _TABLE_CREATORS.items():
+        if table not in present:
+            create(conn)
     # PRAGMA takes no ? placeholder; the version is our own integer constant. Setting
     # user_version inside a transaction commits or rolls back with it.
     conn.execute(f"PRAGMA user_version = {JOURNAL_SCHEMA_VERSION}")
@@ -277,19 +283,45 @@ def _create_videos_table(conn: sqlite3.Connection) -> None:
     )
 
 
+def _create_page_videos_table(conn: sqlite3.Connection) -> None:
+    # Which YouTube video a workout page shows, keyed by the page's link as logged.
+    conn.execute(
+        """
+        CREATE TABLE page_videos (
+            page_url  TEXT PRIMARY KEY,
+            video_id  TEXT NOT NULL
+        )
+        """
+    )
+
+
+# Each table's creator, in the order a new journal creates them.
+_TABLE_CREATORS = {
+    "journal_entries": _create_entries_table,
+    "videos": _create_videos_table,
+    "page_videos": _create_page_videos_table,
+}
+
+
+def _has_table(conn: sqlite3.Connection, table: str) -> bool:
+    """Whether the journal ``conn`` opened holds ``table``, judged by its version: an
+    older journal read before its upgrade lacks the later tables."""
+    return table in _TABLES_AT_VERSION.get(_version(conn), frozenset())
+
+
 def connect_read_only(path: str | PathLike[str]) -> sqlite3.Connection:
     """Open the existing journal at ``path`` for reading only.
 
     It opens the file with ``db.open_read_only``, so SQLite refuses every write and a
-    missing ``path`` is not created. A journal still at version 1, which this
-    connection cannot upgrade, is read as it is: its entries, and no video details.
+    missing ``path`` is not created. An older journal, which this connection cannot
+    upgrade, is read as it is: the tables it lacks read as empty.
 
     Raises, after closing the connection:
     - ``FileNotFoundError`` when there is nothing to read, so nothing was ever
       logged: no file at ``path``, or an empty journal (one never set up, as a first
       log that stopped part-way leaves; see ``_set_up``);
-    - ``JournalVersionError`` for a file that is neither empty nor a journal at
-      version 1 or the current version (see ``connect_for_writing``);
+    - ``JournalVersionError`` for a file that is neither empty nor a journal at a
+      known version (see ``connect_for_writing``);
     - ``sqlite3.DatabaseError`` when the file is not a SQLite database.
     """
     conn, _ = open_read_only(path)
@@ -435,7 +467,7 @@ def stored_videos(conn: sqlite3.Connection, video_ids: Iterable[str]) -> dict[st
     ``conn`` may come from either ``connect_for_writing`` or ``connect_read_only``.
     """
     wanted = sorted(set(video_ids))
-    if not wanted or _version(conn) == _VERSION_BEFORE_VIDEOS:
+    if not wanted or not _has_table(conn, "videos"):
         return {}
     placeholders = ", ".join("?" * len(wanted))
     rows = conn.execute(
@@ -449,3 +481,37 @@ def stored_videos(conn: sqlite3.Connection, video_ids: Iterable[str]) -> dict[st
         )
         for video_id, title, channel, description in rows
     }
+
+
+def add_page_video(conn: sqlite3.Connection, page_url: str, video_id: str) -> None:
+    """Remember that the workout page at ``page_url`` shows the YouTube video
+    ``video_id``, unless that page is remembered already: then the first answer
+    stands, as rows are never changed. Commits.
+
+    Precondition: ``conn`` came from ``connect_for_writing``; ``video_id`` came from
+    the page itself (``tiffxdan.fetch_page_video_id``).
+    """
+    conn.execute(
+        "INSERT INTO page_videos (page_url, video_id) VALUES (?, ?)"
+        " ON CONFLICT (page_url) DO NOTHING",
+        (page_url, video_id),
+    )
+    conn.commit()
+
+
+def stored_page_videos(conn: sqlite3.Connection, page_urls: Iterable[str]) -> dict[str, str]:
+    """The remembered YouTube id of each page in ``page_urls`` that has one, keyed by
+    the page's link exactly as logged. A page never looked up, or whose lookup failed,
+    is left out; so is every page in a journal older than version 3.
+
+    ``conn`` may come from either ``connect_for_writing`` or ``connect_read_only``.
+    """
+    wanted = sorted(set(page_urls))
+    if not wanted or not _has_table(conn, "page_videos"):
+        return {}
+    placeholders = ", ".join("?" * len(wanted))
+    rows = conn.execute(
+        f"SELECT page_url, video_id FROM page_videos WHERE page_url IN ({placeholders})",
+        wanted,
+    ).fetchall()
+    return dict(rows)
