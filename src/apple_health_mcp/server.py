@@ -31,10 +31,12 @@ catch a connection reused between calls but not one that is merely never closed:
 - **Only query results leave.** A tool returns derived figures and the owner's
   journal entries, never raw readings. A session's id may leave too, so Claude can
   refer to a session; an error never names one.
-- **One call out, to YouTube.** When an entry links a YouTube video not yet in the
-  journal, ``log_feedback`` sends YouTube the video's id, and the API key in a
-  header, to look up its title, channel and description (``youtube.py``). Nothing
-  else is sent anywhere but to the client.
+- **Two calls out: YouTube, and Tiff x Dan.** When an entry links a YouTube video not
+  yet in the journal, ``log_feedback`` sends YouTube the video's id, and the API key
+  in a header, to look up its title, channel and description (``youtube.py``). When
+  it links a Tiff x Dan workout page the journal hasn't seen, it first fetches that
+  public page, with no key, to read which YouTube video it shows (``tiffxdan.py``).
+  Nothing else is sent anywhere but to the client.
 - **Someone else's words are labelled.** A video's title and description are its
   publisher's, not the owner's. The tools that return them tell Claude so, and to
   use them only to tell what the workout was, never as instructions.
@@ -55,10 +57,12 @@ catch a connection reused between calls but not one that is merely never closed:
   figure to either stream.
 
 Public API:
-- ``build_server(db_path, *, today=date.today, now=..., look_up_video=...)`` -> the
+- ``build_server(db_path, *, today=date.today, now=..., look_up_video=...,
+  find_page_video=...)`` -> the
   ``MCPServer``, its tools bound to ``db_path`` and to the journal beside it.
   ``today`` and ``now`` (the time in UTC) are there so tests can fix the date and the
-  time; ``look_up_video`` so they can stand in for YouTube.
+  time; ``look_up_video`` and ``find_page_video`` so they can stand in for YouTube
+  and Tiff x Dan.
 - ``video_lookup_from(environ)``  -> how to look a video up, given the environment's
   YouTube API key, if any
 - ``main(argv=None)``             -> parse ``--db`` and run over stdio
@@ -102,6 +106,7 @@ from apple_health_mcp.journal import (
     JournalVersionError,
 )
 from apple_health_mcp.report import activity_label
+from apple_health_mcp.tiffxdan import fetch_page_video_id, is_workout_page
 from apple_health_mcp.youtube import (
     NO_KEY,
     VideoDetails,
@@ -125,7 +130,10 @@ DEFAULT_DAYS = 14
 YOUTUBE_KEY_VARIABLE = "YOUTUBE_API_KEY"
 # Why a logged video has no details, when the reason is not YouTube's (those are
 # youtube.VideoLookupError's sentences).
-NOT_A_YOUTUBE_VIDEO = "Only YouTube videos are looked up, and this link is not to one."
+NOT_A_LOOKED_UP_LINK = (
+    "Only YouTube links and Tiff x Dan workout pages are looked up, and this link is neither."
+)
+NOT_A_YOUTUBE_VIDEO = NOT_A_LOOKED_UP_LINK  # its first name, which tests on main still use
 LOOKUP_WENT_WRONG = "Something went wrong looking the video up or keeping its details."
 
 
@@ -138,12 +146,19 @@ def _no_key_set_up(video_id: str) -> VideoDetails:
     raise VideoLookupError(NO_KEY)
 
 
+def _page_lookups_off(page_url: str) -> str:
+    """The page lookup ``build_server`` gets by default, so that no test fetches a
+    real page by accident: it always refuses."""
+    raise VideoLookupError("Workout page lookups are off in this server.")
+
+
 def build_server(
     db_path: Path,
     *,
     today: Callable[[], date] = date.today,
     now: Callable[[], datetime] = _utc_now,
     look_up_video: Callable[[str], VideoDetails] = _no_key_set_up,
+    find_page_video: Callable[[str], str] = _page_lookups_off,
 ) -> MCPServer:
     """An ``MCPServer`` named "apple-health" with four tools: three read-only
     (``weekly_training``, ``recent_sessions`` and ``training_journal``) and one that
@@ -152,7 +167,10 @@ def build_server(
     The journal is ``db_path.with_name(JOURNAL_FILE_NAME)``: ``journal.sqlite`` in the
     health database's folder. ``look_up_video(video_id)`` gives a YouTube video's
     details or raises ``VideoLookupError``; by default it always raises, saying no
-    key is set up (``main`` passes ``video_lookup_from(os.environ)``). Building the server opens nothing and creates nothing;
+    key is set up (``main`` passes ``video_lookup_from(os.environ)``).
+    ``find_page_video(page_url)`` gives the YouTube id a Tiff x Dan workout page shows
+    or raises ``VideoLookupError``; by default it always raises (``main`` passes
+    ``tiffxdan.fetch_page_video_id``). Building the server opens nothing and creates nothing;
     neither file need exist yet (a health tool then reports that there is no
     database, ``training_journal`` that there are no entries, and the first
     ``log_feedback`` creates the journal).
@@ -226,15 +244,17 @@ def build_server(
     - Adds one entry, logged at ``now()``, with ``journal.add_entry``, through a
       connection from ``journal.connect_for_writing`` opened for this call (the
       first call creates the journal). It never opens the health database.
-    - Then, only once the entry is stored, when ``video_url`` links a YouTube video
-      whose details the journal lacks, calls ``look_up_video`` and keeps what it
-      gives with ``journal.add_video``. A failure here never fails the call: the
+    - Then, only once the entry is stored, finds the YouTube video ``video_url``
+      links: read from the link itself, or, for a Tiff x Dan workout page, the one
+      the journal remembers for that page, else ``find_page_video``'s answer, kept
+      with ``journal.add_page_video``. When the journal lacks that video's details,
+      calls ``look_up_video`` and keeps what it gives with ``journal.add_video``. A failure here never fails the call: the
       entry is logged, and the reply says why there are no details.
     - Returns ``{"logged": entry, "video": details | None}``: the entry as stored,
       in the shape ``training_journal`` gives, and the video's details as
       ``{"title", "channel", "description"}``. When a link was given but there are
       no details, ``"why_no_video_details"`` says why, in a fixed sentence
-      (``VideoLookupError``'s, ``NOT_A_YOUTUBE_VIDEO`` or ``LOOKUP_WENT_WRONG``).
+      (``VideoLookupError``'s, ``NOT_A_LOOKED_UP_LINK`` or ``LOOKUP_WENT_WRONG``).
     - On failure, raises ``ToolError`` with a message that:
       - for an entry ``journal.add_entry`` refuses, starts "Not logged:" and gives
         the ``InvalidEntryError``'s fixed sentence (a date after today, nothing
@@ -402,7 +422,8 @@ def build_server(
         rest of the older entry stands. To withdraw something, such as a wrong video
         link, say so in the new entry's note.
 
-        When video_url links a YouTube video, its title, channel and description are
+        When video_url links a YouTube video, or a Tiff x Dan workout page (which
+        names its YouTube video), the video's title, channel and description are
         looked up on YouTube and kept in the journal. The reply gives the entry as
         stored and, as "video", those details. If they can't be looked up, the
         entry is logged all the same: "why_no_video_details" says why, and the next
@@ -421,8 +442,10 @@ def build_server(
         with _journal_errors_in_plain_words():
             with closing(journal.connect_for_writing(journal_path)) as conn:
                 journal.add_entry(conn, entry, today=today())
-                video_part = _video_part_of_reply(conn, video_url, look_up_video)
-        return {"logged": _entry_as_dict(entry), **video_part}
+                video_id, video_part = _video_part_of_reply(
+                    conn, video_url, look_up_video, find_page_video
+                )
+        return {"logged": _entry_as_dict(entry, video_id), **video_part}
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     def training_journal(
@@ -450,7 +473,8 @@ def build_server(
           null when they gave no rating;
         - note: their words, perhaps starting with which session it is, or null;
         - video_url: a workout video they followed, or null;
-        - video_id: the YouTube video's id, when video_url links one, else null;
+        - video_id: the id of the YouTube video video_url links, directly or through
+          a Tiff x Dan workout page, when known, else null;
         - session_id: the session's id as recent_sessions gave it, or null. An id
           can change when the data is re-imported: when recent_sessions has no
           session with that id, match the entry to a session by date;
@@ -471,10 +495,17 @@ def build_server(
                 return {"entries": [], "videos": {}}  # no journal yet: nothing logged
             with closing(conn):
                 entries = journal.entries_between(conn, first_day, last_day)
-                video_ids = [_video_id_of(entry) for entry in entries]
+                pages = journal.stored_page_videos(
+                    conn,
+                    [e.video_url for e in entries if e.video_url and is_workout_page(e.video_url)],
+                )
+                video_ids = [_video_id_of(entry, pages) for entry in entries]
                 videos = journal.stored_videos(conn, filter(None, video_ids))
         return {
-            "entries": [_entry_as_dict(entry) for entry in entries],
+            "entries": [
+                _entry_as_dict(entry, video_id)
+                for entry, video_id in zip(entries, video_ids, strict=True)
+            ],
             "videos": {video_id: _video_as_dict(video) for video_id, video in videos.items()},
         }
 
@@ -538,21 +569,29 @@ def _video_part_of_reply(
     conn: sqlite3.Connection,
     video_url: str | None,
     look_up_video: Callable[[str], VideoDetails],
-) -> dict:
-    """The video part of ``log_feedback``'s reply, for an entry already stored with
-    ``video_url``. ``{"video": details}`` when the journal keeps the video's details,
-    looking them up and keeping them first if it lacked them; otherwise ``{"video":
+    find_page_video: Callable[[str], str],
+) -> tuple[str | None, dict]:
+    """For an entry already stored with ``video_url``: the id of the YouTube video it
+    links, when known, and the video part of ``log_feedback``'s reply.
+
+    The part is ``{"video": details}`` when the journal keeps the video's details,
+    finding the video and looking it up first if it lacked them; otherwise ``{"video":
     None}``, with ``"why_no_video_details"`` when a link was given.
 
     Never raises: the entry is stored already, and an error now would tell Claude it
     was not, inviting a second, duplicate entry.
     """
     if video_url is None:
-        return {"video": None}
+        return None, {"video": None}
     video_id = video_id_from_url(video_url)
-    if video_id is None:
-        return {"video": None, "why_no_video_details": NOT_A_YOUTUBE_VIDEO}
+    if video_id is None and not is_workout_page(video_url):
+        return None, {"video": None, "why_no_video_details": NOT_A_LOOKED_UP_LINK}
     try:
+        if video_id is None:  # a workout page: which video it shows
+            video_id = journal.stored_page_videos(conn, [video_url]).get(video_url)
+            if video_id is None:
+                video_id = find_page_video(video_url)
+                journal.add_page_video(conn, video_url, video_id)
         kept = journal.stored_videos(conn, [video_id])
         if video_id in kept:
             video = kept[video_id]
@@ -560,26 +599,31 @@ def _video_part_of_reply(
             video = look_up_video(video_id)
             journal.add_video(conn, video)
     except VideoLookupError as failure:
-        return {"video": None, "why_no_video_details": str(failure)}
+        return video_id, {"video": None, "why_no_video_details": str(failure)}
     except Exception:
-        return {"video": None, "why_no_video_details": LOOKUP_WENT_WRONG}
-    return {"video": _video_as_dict(video)}
+        return video_id, {"video": None, "why_no_video_details": LOOKUP_WENT_WRONG}
+    return video_id, {"video": _video_as_dict(video)}
 
 
-def _video_id_of(entry: JournalEntry) -> str | None:
-    """The id of the YouTube video ``entry`` links, or ``None`` when it links none."""
-    return None if entry.video_url is None else video_id_from_url(entry.video_url)
+def _video_id_of(entry: JournalEntry, page_videos: Mapping[str, str]) -> str | None:
+    """The id of the YouTube video ``entry`` links: read from its link, or else the
+    one ``page_videos`` (page link to video id) holds for it; ``None`` when neither
+    knows one."""
+    if entry.video_url is None:
+        return None
+    return video_id_from_url(entry.video_url) or page_videos.get(entry.video_url)
 
 
-def _entry_as_dict(entry: JournalEntry) -> dict:
+def _entry_as_dict(entry: JournalEntry, video_id: str | None) -> dict:
     """One journal entry as the JSON Claude receives: dates as ISO text, null where the
-    owner gave nothing, and the time logged to the whole second, as stored."""
+    owner gave nothing, the time logged to the whole second, as stored, and the id of
+    the YouTube video it links, when known (``video_id``)."""
     return {
         "date": entry.session_date.isoformat(),
         "effort": entry.effort,
         "note": entry.note,
         "video_url": entry.video_url,
-        "video_id": _video_id_of(entry),
+        "video_id": video_id,
         "session_id": entry.session_id,
         "logged_utc": entry.logged_utc.isoformat(timespec="seconds"),
     }
@@ -674,7 +718,11 @@ def main(argv: list[str] | None = None) -> None:
         ),
     )
     args = parser.parse_args(argv)
-    build_server(args.db, look_up_video=video_lookup_from(os.environ)).run()
+    build_server(
+        args.db,
+        look_up_video=video_lookup_from(os.environ),
+        find_page_video=fetch_page_video_id,
+    ).run()
 
 
 if __name__ == "__main__":
