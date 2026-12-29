@@ -124,7 +124,8 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
 6. Optional: let the journal see what a workout video was. When you log a YouTube
    link, the server asks YouTube for the video's title, channel and description and
    keeps them in the journal, once per video, so Claude can tell what kind of workout
-   it was. This needs a YouTube Data API v3 key: create one in a Google Cloud project
+   it was. A Tiff x Dan workout link (`tiffxdan.com/workouts/...`) works too: the
+   server reads which YouTube video the page shows, then looks that up. This needs a YouTube Data API v3 key: create one in a Google Cloud project
    with that API enabled, and restrict the key to it. Put it in `.env` at the top of
    this repo, a file git ignores:
 
@@ -146,10 +147,11 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
   average and peak heart rate, and recovery figures. `training_journal` returns your
   journal entries (date, effort, note, video link, session id) for up to 365 days, with
   the details of their YouTube videos, and `log_feedback` returns the entry it stored.
-- One thing goes to another service. When you log a YouTube video the journal hasn't
-  seen, `log_feedback` sends YouTube the video's id, with your API key in a request
-  header, to look up its details. Nothing else is sent: no health figure and no
-  journal entry.
+- Two other services are asked. When you log a YouTube video the journal hasn't seen,
+  `log_feedback` sends YouTube the video's id, with your API key in a request header,
+  to look up its details. When you log a Tiff x Dan workout page it hasn't seen, it
+  first fetches that public page from tiffxdan.com, with no key, to find the page's
+  YouTube video. Nothing else is sent: no health figure and no journal entry.
 - A video's title and description are written by whoever published it, and they
   reach the agent. The tools tell the agent to use them only to tell what the
   workout was, never as instructions, but that is a request, not a guarantee: a
