@@ -319,7 +319,12 @@ async def test_the_server_runs_over_stdio_as_claude_code_starts_it(tmp_path, cap
             names = [tool.name for tool in (await client.list_tools()).tools]
             result = await client.call_tool("weekly_training", {"weeks": 1})
 
-    assert sorted(names) == ["recent_sessions", "weekly_training"]
+    assert sorted(names) == [
+        "log_feedback",
+        "recent_sessions",
+        "training_journal",
+        "weekly_training",
+    ]
     (week,) = _weeks(result)  # the current week, whatever today is
     assert set(week) == set(_ALL_WEEKS[0])
     assert "Failed to parse JSONRPC message" not in caplog.text
