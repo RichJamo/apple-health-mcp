@@ -1,0 +1,341 @@
+"""The training journal: how each session went, in the owner's own words.
+
+This is the one store in the project of data entered by hand rather than derived
+from Apple's export, so it is kept out of the health database, in a SQLite file of
+its own beside it (``JOURNAL_FILE_NAME``, so ``data/journal.sqlite``). Inside the
+health database it would be at risk twice over: the remedy ``db.SchemaVersionError``
+gives (delete the database and import again) would erase it, and the import's
+mirror, which deletes workouts the export no longer holds and gives an edited
+workout a new id, would detach entries keyed by workout id.
+
+**Keyed on the session's local date.** An entry may also carry the session's id
+(``analyze.SessionSummary.id``, as the ``recent_sessions`` tool gives it), but only
+as a hint, never a foreign key: the id changes when a preferred recording of the
+session arrives later or a schema change rebuilds the health database, and an entry
+can be logged before its workout reaches any export. Nothing here checks that the
+id names a stored workout.
+
+**One date can hold several sessions,** such as a morning surf and evening weights.
+An entry names its session by ``session_id`` when known, and otherwise only in its
+note: before the next export, neither session has an id to give.
+
+**Append-only.** Entries are added, never changed or deleted. A correction is a
+newer entry for the same session: it wins where the two disagree, and the rest of
+the older entry stands.
+
+**Effort** is the owner's own rating of how hard the session felt, from 1 (very
+easy) to 10 (all-out): a rating of perceived exertion. It is never derived from
+heart rate.
+
+Public API:
+- ``JournalEntry``                     -> one entry, as given and as read back
+- ``connect_for_writing(path)``        -> open the journal, creating it if absent
+- ``connect_read_only(path)``          -> open an existing journal for reading only
+- ``add_entry(conn, entry, *, today)`` -> store one entry, or refuse it with
+  ``InvalidEntryError``
+- ``entries_between(conn, first_day, last_day)`` -> those days' entries, newest first
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from os import PathLike
+
+from apple_health_mcp.db import open_read_only
+
+JOURNAL_FILE_NAME = "journal.sqlite"
+
+# The journal's own schema version, recorded in its file's ``user_version`` and
+# separate from the health database's ``db.SCHEMA_VERSION``. Unlike that one, a journal
+# at another version must never be deleted and rebuilt: nothing could rebuild it.
+# Changing the table's shape needs a migration that keeps every entry.
+JOURNAL_SCHEMA_VERSION = 1
+
+EFFORT_MIN = 1
+EFFORT_MAX = 10
+NOTE_MAX_CHARS = 2000
+VIDEO_URL_MAX_CHARS = 500
+# A web link: http or https, then no spaces. Which site it is on is not checked.
+VIDEO_URL_PATTERN = r"^https?://\S+$"
+# What ``db.workout_id`` makes: a SHA-256 digest in lowercase hex.
+SESSION_ID_PATTERN = r"^[0-9a-f]{64}$"
+
+
+class JournalVersionError(Exception):
+    """The journal file records another schema version than this code writes, or holds
+    tables at a version this code did not stamp.
+
+    Deliberately not a ``db.SchemaVersionError``: that error's remedy is to delete the
+    file and import again, which for the journal would destroy entries that nothing can
+    restore. So this message gives no remedy; what to do is the owner's call.
+    """
+
+    def __init__(self, found: int, expected: int) -> None:
+        super().__init__(
+            f"journal schema is version {found}, but this code needs version {expected}"
+        )
+        self.found = found
+        self.expected = expected
+
+
+class InvalidEntryError(ValueError):
+    """An entry ``add_entry`` refuses. The message is one of this module's fixed
+    sentences: it says what is wrong without quoting the value, so a caller may show it
+    as it is."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class JournalEntry:
+    """One journal entry.
+
+    - ``session_date``: the local calendar date of the session it is about.
+    - ``logged_utc``: when it was logged, timezone-aware, in UTC. Stored to the whole
+      second.
+    - ``effort``: how hard the session felt to the owner, from ``EFFORT_MIN`` (very
+      easy) to ``EFFORT_MAX`` (all-out); ``None`` when they gave no rating.
+    - ``note``: their words; ``None`` when they gave none.
+    - ``video_url``: a link to a workout video followed in the session; ``None`` when
+      there was none.
+    - ``session_id``: the session's id as ``recent_sessions`` gave it, a hint only
+      (see the module docstring); ``None`` when not known.
+
+    Invariant of every stored entry (``add_entry`` enforces it): at least one of
+    ``effort``, ``note`` and ``video_url`` is given.
+    """
+
+    session_date: date
+    logged_utc: datetime
+    effort: int | None = None
+    note: str | None = None
+    video_url: str | None = None
+    session_id: str | None = None
+
+
+def connect_for_writing(path: str | PathLike[str]) -> sqlite3.Connection:
+    """Open the journal at ``path`` for adding entries, creating the file if absent.
+
+    Precondition: the folder ``path`` names a file in exists; it is not created.
+
+    Postconditions: the ``journal_entries`` table exists and the file records
+    ``JOURNAL_SCHEMA_VERSION``. Opening a journal already at that version writes
+    nothing to it.
+
+    Raises, after closing the connection:
+    - ``JournalVersionError`` when the file records another version, unless it is a
+      new or empty file (version 0, no tables), which is set up. The file is left as
+      it was. This also refuses the health database, should the two paths ever be
+      the same.
+    - ``sqlite3.DatabaseError`` when the file is not a SQLite database or cannot be
+      opened (``sqlite3.OperationalError``, a subclass, for a missing folder).
+    """
+    conn = sqlite3.connect(path)
+    try:
+        _set_up(conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _set_up(conn: sqlite3.Connection) -> None:
+    """Create the table and stamp the version in a new journal; accept one already at
+    ``JOURNAL_SCHEMA_VERSION`` untouched; refuse anything else.
+
+    A new journal is checked and set up in one transaction that holds the write lock
+    from its start (``BEGIN IMMEDIATE``). So two connections setting up the same new
+    file at once take turns, and the second finds it done, rather than both creating
+    the table. The second waits for the lock up to ``sqlite3.connect``'s timeout, 5
+    seconds. A stop part-way rolls the set-up back and leaves an empty journal (an
+    empty file, and after a killed process SQLite's ``journal.sqlite-journal`` beside
+    it), never a table at version 0 that every later call would refuse. A reader takes
+    an empty journal as nothing logged, and the next call here sets it up and clears
+    the leftover file. One narrower window remains: a stop during the commit itself
+    can leave pages written with the leftover file beside them, which a read-only
+    reader cannot roll back, so it raises ``sqlite3.OperationalError`` until the next
+    call here rolls the file back and sets it up.
+    """
+    if _version(conn) == JOURNAL_SCHEMA_VERSION:
+        return  # the usual case: set up already, and nothing is written
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _create_if_new(conn)
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+
+
+def _version(conn: sqlite3.Connection) -> int:
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _is_empty(conn: sqlite3.Connection, found: int) -> bool:
+    """True for a journal never set up: at version 0 (``found``) with no tables. A new
+    file, an empty one, and one whose first set-up stopped part-way all look so."""
+    (tables,) = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()
+    return found == 0 and tables == 0
+
+
+def _create_if_new(conn: sqlite3.Connection) -> None:
+    """Inside ``_set_up``'s transaction: create the table and stamp the version, unless
+    another connection did so first; refuse a file at another version."""
+    found = _version(conn)
+    if found == JOURNAL_SCHEMA_VERSION:
+        return  # another connection set it up while this one waited for the lock
+    if not _is_empty(conn, found):
+        raise JournalVersionError(found, JOURNAL_SCHEMA_VERSION)
+
+    # ``id`` is SQLite's rowid, so it grows with each entry: the order they were logged.
+    # The two CHECKs put two of add_entry's rules (the effort's range, and an entry
+    # not being empty) in the file itself, for any other writer; the rest are
+    # add_entry's alone.
+    conn.execute(
+        f"""
+        CREATE TABLE journal_entries (
+            id            INTEGER PRIMARY KEY,
+            session_date  TEXT NOT NULL,
+            logged_utc    TEXT NOT NULL,
+            effort        INTEGER CHECK (effort BETWEEN {EFFORT_MIN} AND {EFFORT_MAX}),
+            note          TEXT,
+            video_url     TEXT,
+            session_id    TEXT,
+            CHECK (effort IS NOT NULL OR note IS NOT NULL OR video_url IS NOT NULL)
+        )
+        """
+    )
+    # PRAGMA takes no ? placeholder; the version is our own integer constant. Setting
+    # user_version inside a transaction commits or rolls back with it.
+    conn.execute(f"PRAGMA user_version = {JOURNAL_SCHEMA_VERSION}")
+
+
+def connect_read_only(path: str | PathLike[str]) -> sqlite3.Connection:
+    """Open the existing journal at ``path`` for reading only.
+
+    It opens the file with ``db.open_read_only``, so SQLite refuses every write and a
+    missing ``path`` is not created.
+
+    Raises, after closing the connection:
+    - ``FileNotFoundError`` when there is nothing to read, so nothing was ever
+      logged: no file at ``path``, or an empty journal (one never set up, as a first
+      log that stopped part-way leaves; see ``_set_up``);
+    - ``JournalVersionError`` when the file records another version than
+      ``JOURNAL_SCHEMA_VERSION`` and is not empty;
+    - ``sqlite3.DatabaseError`` when the file is not a SQLite database.
+    """
+    conn, found = open_read_only(path)
+    if found == JOURNAL_SCHEMA_VERSION:
+        return conn
+    try:
+        empty = _is_empty(conn, found)
+    finally:
+        conn.close()
+    if empty:
+        raise FileNotFoundError(f"the journal at {path} is empty: nothing was logged")
+    raise JournalVersionError(found, JOURNAL_SCHEMA_VERSION)
+
+
+def add_entry(conn: sqlite3.Connection, entry: JournalEntry, *, today: date) -> None:
+    """Store ``entry`` as a new row, and commit.
+
+    Preconditions: ``conn`` came from ``connect_for_writing``; ``today`` is the
+    owner's local date; ``entry.logged_utc`` is timezone-aware UTC (else
+    ``ValueError``: a caller's mistake, not the owner's).
+
+    Refuses with ``InvalidEntryError``, storing nothing, an entry that:
+    - is for a date after ``today``;
+    - has no effort, note or video_url;
+    - has an effort that is not a whole number from ``EFFORT_MIN`` to ``EFFORT_MAX``;
+    - has a note that is blank, or longer than ``NOTE_MAX_CHARS``;
+    - has a video_url that is not an http or https link (``VIDEO_URL_PATTERN``), or
+      is longer than ``VIDEO_URL_MAX_CHARS``;
+    - has a session_id not shaped like one (``SESSION_ID_PATTERN``).
+
+    Postcondition: one more row, committed. ``entries_between`` reads it back equal
+    to ``entry``, with ``logged_utc`` cut to the whole second.
+    """
+    if entry.logged_utc.utcoffset() != timedelta(0):
+        raise ValueError("logged_utc must be timezone-aware UTC")
+    _refuse_if_invalid(entry, today)
+
+    conn.execute(
+        "INSERT INTO journal_entries"
+        " (session_date, logged_utc, effort, note, video_url, session_id)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            entry.session_date.isoformat(),
+            entry.logged_utc.isoformat(timespec="seconds"),
+            entry.effort,
+            entry.note,
+            entry.video_url,
+            entry.session_id,
+        ),
+    )
+    conn.commit()
+
+
+def _refuse_if_invalid(entry: JournalEntry, today: date) -> None:
+    """Raise ``InvalidEntryError`` for the first rule ``entry`` breaks (see
+    ``add_entry``). Each message is fixed text and never quotes the value."""
+    if entry.session_date > today:
+        raise InvalidEntryError("an entry can't be for a date after today.")
+    if entry.effort is None and entry.note is None and entry.video_url is None:
+        raise InvalidEntryError("an entry needs an effort rating, a note or a video link.")
+    effort = entry.effort
+    if effort is not None and (
+        isinstance(effort, bool)
+        or not isinstance(effort, int)
+        or not EFFORT_MIN <= effort <= EFFORT_MAX
+    ):
+        raise InvalidEntryError(f"effort must be a whole number from {EFFORT_MIN} to {EFFORT_MAX}.")
+    note = entry.note
+    if note is not None and (not note.strip() or len(note) > NOTE_MAX_CHARS):
+        raise InvalidEntryError(
+            f"a note must have some text and at most {NOTE_MAX_CHARS} characters;"
+            " leave it out if there is none."
+        )
+    url = entry.video_url
+    if url is not None and (
+        len(url) > VIDEO_URL_MAX_CHARS or not re.fullmatch(VIDEO_URL_PATTERN, url)
+    ):
+        raise InvalidEntryError(
+            f"a video link must start with http:// or https://, contain no spaces and"
+            f" have at most {VIDEO_URL_MAX_CHARS} characters."
+        )
+    if entry.session_id is not None and not re.fullmatch(SESSION_ID_PATTERN, entry.session_id):
+        raise InvalidEntryError(
+            "a session id must be one that recent_sessions gave; leave it out if unsure."
+        )
+
+
+def entries_between(
+    conn: sqlite3.Connection, first_day: date, last_day: date
+) -> list[JournalEntry]:
+    """The entries whose ``session_date`` falls from ``first_day`` to ``last_day``,
+    both inclusive: the newest session date first, and within one date the most
+    recently logged first, so a correction comes before what it corrects.
+
+    Raises ``ValueError`` when ``first_day`` is after ``last_day`` (never an empty
+    list, which would read as "nothing logged").
+    """
+    if first_day > last_day:
+        raise ValueError("first_day must not be after last_day")
+    rows = conn.execute(
+        "SELECT session_date, logged_utc, effort, note, video_url, session_id"
+        " FROM journal_entries WHERE session_date BETWEEN ? AND ?"
+        " ORDER BY session_date DESC, id DESC",
+        (first_day.isoformat(), last_day.isoformat()),
+    )
+    return [
+        JournalEntry(
+            session_date=date.fromisoformat(session_date),
+            logged_utc=datetime.fromisoformat(logged_utc),
+            effort=effort,
+            note=note,
+            video_url=video_url,
+            session_id=session_id,
+        )
+        for session_date, logged_utc, effort, note, video_url, session_id in rows
+    ]

@@ -2,19 +2,21 @@
 
 Ask an AI agent about your own Apple Health data, while the export and the database stay
 on your machine. The server gives the agent only training figures (weekly totals and
-recent sessions), and those do go to its AI provider (see the
-[privacy model](#privacy-model)).
+recent sessions) and your own training journal, and those do go to its AI provider
+(see the [privacy model](#privacy-model)).
 
 apple-health-mcp imports an Apple Health export into a local SQLite database and
-answers questions from AI agents such as Claude Code through a read-only
-[Model Context Protocol](https://modelcontextprotocol.io) (MCP) server. The first use
-is training analysis: what did I do, how hard was it, and how quickly does my heart
-rate recover afterwards?
+answers questions from AI agents such as Claude Code through a
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP) server, which reads
+your training data without changing it and keeps a journal of how each session went.
+The first use is training analysis: what did I do, how hard was it, and how quickly
+does my heart rate recover afterwards?
 
 **Status: a working learning pilot for one user, Phase 2 of 5.** The import and the
 training summary work end to end on a real multi-year export, and Claude Code answers
-questions about it through the MCP server. The server has two tools, weekly training
-and recent sessions; a training journal is next — see the [roadmap](#roadmap).
+questions about it through the MCP server. The server has four tools: weekly training,
+recent sessions, and a training journal it can add to and read back. Next, a workout
+video's details saved with its journal entry; see the [roadmap](#roadmap).
 
 ![A column chart of training minutes per week, mid-October to the end of November](docs/images/weekly-training-chart.png)
 
@@ -101,10 +103,19 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
        python -m apple_health_mcp.server
    ```
 
-   It offers two read-only tools. `weekly_training` returns the same weekly figures as
-   the report. `recent_sessions` lists the sessions of the last 14 days by default (up
-   to a year), newest first, each with its duration, active energy, heart rate and
-   recovery. Read the privacy model below first.
+   It offers three read-only tools and one that writes. `weekly_training` returns the
+   same weekly figures as the report. `recent_sessions` lists the sessions of the last
+   14 days by default (up to a year), newest first, each with its duration, active
+   energy, heart rate and recovery. `log_feedback` adds an entry to your training
+   journal: how hard a session felt (effort, 1 to 10), a note in your words, and a link
+   to a workout video you followed. `training_journal` reads the entries back. Entries
+   are never changed or deleted; to correct one, tell Claude what changed, and the
+   newer entry wins where the two disagree (to withdraw something, such as a wrong
+   video link, say so). Read the privacy model below first.
+
+   The journal is `data/journal.sqlite`, beside the database. Unlike the database, it
+   cannot be rebuilt from an export, so when you rebuild, delete only
+   `data/health.sqlite`, and copy the journal somewhere safe if you want a backup.
 
 ## Privacy model
 
@@ -114,13 +125,16 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
   provider. `weekly_training` returns, per week, the sessions, minutes, active energy
   and activity types, for up to 520 weeks. `recent_sessions` returns, per session for
   up to 365 days, its id, local date and start time, activity, minutes, active energy,
-  average and peak heart rate, and recovery figures.
+  average and peak heart rate, and recovery figures. `training_journal` returns your
+  journal entries (date, effort, note, video link, session id) for up to 365 days, and
+  `log_feedback` returns the entry it stored.
 - The server limits only its own tools. An agent that can read files or run commands
   could open `data/` or `exports/` directly, so deny it access to both, and to the
   report command, in its own settings.
 - Only the selected fields above reach the database.
-- The MCP server is read-only, and its tools return derived figures — never the export
-  or a whole table.
+- The MCP server never changes the health database. Its one write is the training
+  journal, which it only adds to. Its tools return derived figures and your journal
+  entries — never the export or a whole table of readings.
 - Tests use synthetic data only.
 
 ## How it works
@@ -140,7 +154,7 @@ taught us) are in [docs/architecture.md](docs/architecture.md).
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Export → streaming parser → SQLite → training summary | done |
-| 2 | Read-only MCP server for Claude Code | two tools done; training journal next |
+| 2 | MCP server for Claude Code | four tools done, including the training journal; a workout video's details next |
 | 3 | Native HealthKit iOS collector, so no manual export | later |
 | 4 | End to end: Watch → iPhone → Mac → agent | later |
 | 5 | Packaged open-source release | later |
