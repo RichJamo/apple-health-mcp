@@ -27,32 +27,55 @@ the older entry stands.
 easy) to 10 (all-out): a rating of perceived exertion. It is never derived from
 heart rate.
 
+**Video details** sit beside the entries, in a table of their own: one row per
+YouTube video, its title, channel and description as ``youtube.py`` looked them up,
+keyed by the video's id. An entry links to its video by URL, and the id is read from
+that URL (``youtube.video_id_from_url``), so every entry for a video shares one row
+however its link was written. A row, too, is added once and never changed.
+
 Public API:
 - ``JournalEntry``                     -> one entry, as given and as read back
-- ``connect_for_writing(path)``        -> open the journal, creating it if absent
+- ``connect_for_writing(path)``        -> open the journal, creating or upgrading it
 - ``connect_read_only(path)``          -> open an existing journal for reading only
 - ``add_entry(conn, entry, *, today)`` -> store one entry, or refuse it with
   ``InvalidEntryError``
 - ``entries_between(conn, first_day, last_day)`` -> those days' entries, newest first
+- ``add_video(conn, video)``           -> keep a video's details, unless already kept
+- ``stored_videos(conn, video_ids)``   -> the kept details of those videos, by id
 """
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from os import PathLike
 
 from apple_health_mcp.db import open_read_only
+from apple_health_mcp.youtube import VideoDetails
 
 JOURNAL_FILE_NAME = "journal.sqlite"
 
 # The journal's own schema version, recorded in its file's ``user_version`` and
 # separate from the health database's ``db.SCHEMA_VERSION``. Unlike that one, a journal
 # at another version must never be deleted and rebuilt: nothing could rebuild it.
-# Changing the table's shape needs a migration that keeps every entry.
-JOURNAL_SCHEMA_VERSION = 1
+# Changing its shape needs a migration that keeps every entry. The versions so far:
+# 1. ``journal_entries`` only.
+# 2. adds ``videos``. A version 1 journal is upgraded by the next ``connect_for_writing``,
+#    and until then reads as one with no video details.
+JOURNAL_SCHEMA_VERSION = 2
+_VERSION_BEFORE_VIDEOS = 1
+
+# The tables each version holds. A file is taken for a journal only when its tables
+# are exactly its version's: the version number alone can't tell, as the health
+# database numbers its own versions from 1 too.
+_TABLES_AT_VERSION = {
+    _VERSION_BEFORE_VIDEOS: frozenset({"journal_entries"}),
+    JOURNAL_SCHEMA_VERSION: frozenset({"journal_entries", "videos"}),
+}
 
 EFFORT_MIN = 1
 EFFORT_MAX = 10
@@ -65,8 +88,9 @@ SESSION_ID_PATTERN = r"^[0-9a-f]{64}$"
 
 
 class JournalVersionError(Exception):
-    """The journal file records another schema version than this code writes, or holds
-    tables at a version this code did not stamp.
+    """The file is not a journal this code can open: it records a schema version this
+    code does not know, or holds other tables than its version's (``_TABLES_AT_VERSION``),
+    as the health database does.
 
     Deliberately not a ``db.SchemaVersionError``: that error's remedy is to delete the
     file and import again, which for the journal would destroy entries that nothing can
@@ -119,15 +143,16 @@ def connect_for_writing(path: str | PathLike[str]) -> sqlite3.Connection:
 
     Precondition: the folder ``path`` names a file in exists; it is not created.
 
-    Postconditions: the ``journal_entries`` table exists and the file records
-    ``JOURNAL_SCHEMA_VERSION``. Opening a journal already at that version writes
-    nothing to it.
+    Postconditions: the ``journal_entries`` and ``videos`` tables exist and the file
+    records ``JOURNAL_SCHEMA_VERSION``. A journal at version 1 has had ``videos``
+    added, every entry kept as it was. Opening a journal already at the current
+    version writes nothing to it.
 
     Raises, after closing the connection:
-    - ``JournalVersionError`` when the file records another version, unless it is a
-      new or empty file (version 0, no tables), which is set up. The file is left as
-      it was. This also refuses the health database, should the two paths ever be
-      the same.
+    - ``JournalVersionError`` for any file but a new or empty one (version 0, no
+      tables), which is set up, and a journal at version 1 or the current version,
+      each holding exactly its version's tables. The file is left as it was. This
+      also refuses the health database, should the two paths ever be the same.
     - ``sqlite3.DatabaseError`` when the file is not a SQLite database or cannot be
       opened (``sqlite3.OperationalError``, a subclass, for a missing folder).
     """
@@ -141,14 +166,16 @@ def connect_for_writing(path: str | PathLike[str]) -> sqlite3.Connection:
 
 
 def _set_up(conn: sqlite3.Connection) -> None:
-    """Create the table and stamp the version in a new journal; accept one already at
-    ``JOURNAL_SCHEMA_VERSION`` untouched; refuse anything else.
+    """Create the tables and stamp the version in a new journal; upgrade one at
+    version 1; accept one already at ``JOURNAL_SCHEMA_VERSION`` untouched; refuse
+    anything else.
 
-    A new journal is checked and set up in one transaction that holds the write lock
-    from its start (``BEGIN IMMEDIATE``). So two connections setting up the same new
-    file at once take turns, and the second finds it done, rather than both creating
-    the table. The second waits for the lock up to ``sqlite3.connect``'s timeout, 5
-    seconds. A stop part-way rolls the set-up back and leaves an empty journal (an
+    A new or older journal is checked and set up in one transaction that holds the
+    write lock from its start (``BEGIN IMMEDIATE``). So two connections setting up the
+    same file at once take turns, and the second finds it done, rather than both
+    creating a table. The second waits for the lock up to ``sqlite3.connect``'s
+    timeout, 5 seconds. An upgrade stopped part-way rolls back to version 1 with its
+    entries intact. A first set-up stopped part-way rolls back to an empty journal (an
     empty file, and after a killed process SQLite's ``journal.sqlite-journal`` beside
     it), never a table at version 0 that every later call would refuse. A reader takes
     an empty journal as nothing logged, and the next call here sets it up and clears
@@ -157,11 +184,11 @@ def _set_up(conn: sqlite3.Connection) -> None:
     reader cannot roll back, so it raises ``sqlite3.OperationalError`` until the next
     call here rolls the file back and sets it up.
     """
-    if _version(conn) == JOURNAL_SCHEMA_VERSION:
+    if _checked_version(conn) == JOURNAL_SCHEMA_VERSION:
         return  # the usual case: set up already, and nothing is written
     conn.execute("BEGIN IMMEDIATE")
     try:
-        _create_if_new(conn)
+        _create_or_upgrade(conn)
     except BaseException:
         conn.rollback()
         raise
@@ -172,26 +199,54 @@ def _version(conn: sqlite3.Connection) -> int:
     return conn.execute("PRAGMA user_version").fetchone()[0]
 
 
-def _is_empty(conn: sqlite3.Connection, found: int) -> bool:
-    """True for a journal never set up: at version 0 (``found``) with no tables. A new
-    file, an empty one, and one whose first set-up stopped part-way all look so."""
-    (tables,) = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()
-    return found == 0 and tables == 0
+def _checked_version(conn: sqlite3.Connection) -> int:
+    """The version of the journal ``conn`` opened: 0 for an empty one, never set up (a
+    new file, an empty one, or one whose first set-up stopped part-way), else a
+    version in ``_TABLES_AT_VERSION``.
+
+    Raises ``JournalVersionError`` for any other file: one at a version this code
+    does not know, or whose tables are not exactly its version's.
+    """
+    # One statement, so the version and the tables are read at the same moment. Read
+    # apart, another connection's set-up could commit in between, and the file would
+    # show version 0 with tables: a journal this function would refuse. SQLite's own
+    # tables (named sqlite_*, such as sqlite_stat1, which ANALYZE adds) don't count.
+    found, table_names = conn.execute(
+        "SELECT user_version,"
+        " (SELECT json_group_array(name) FROM sqlite_master"
+        "  WHERE type = 'table' AND name NOT GLOB 'sqlite_*')"
+        " FROM pragma_user_version"
+    ).fetchone()
+    tables = frozenset(json.loads(table_names))
+    if found == 0 and not tables:
+        return 0
+    if _TABLES_AT_VERSION.get(found) == tables:
+        return found
+    raise JournalVersionError(found, JOURNAL_SCHEMA_VERSION)
 
 
-def _create_if_new(conn: sqlite3.Connection) -> None:
-    """Inside ``_set_up``'s transaction: create the table and stamp the version, unless
-    another connection did so first; refuse a file at another version."""
-    found = _version(conn)
+def _create_or_upgrade(conn: sqlite3.Connection) -> None:
+    """Inside ``_set_up``'s transaction: create both tables in an empty journal, or add
+    ``videos`` to one at version 1, then stamp the version; do nothing if another
+    connection did so first; refuse any other file."""
+    found = _checked_version(conn)
     if found == JOURNAL_SCHEMA_VERSION:
         return  # another connection set it up while this one waited for the lock
-    if not _is_empty(conn, found):
-        raise JournalVersionError(found, JOURNAL_SCHEMA_VERSION)
+    if found == _VERSION_BEFORE_VIDEOS:
+        _create_videos_table(conn)  # its entries are left exactly as they are
+    else:  # 0: empty
+        _create_entries_table(conn)
+        _create_videos_table(conn)
+    # PRAGMA takes no ? placeholder; the version is our own integer constant. Setting
+    # user_version inside a transaction commits or rolls back with it.
+    conn.execute(f"PRAGMA user_version = {JOURNAL_SCHEMA_VERSION}")
 
+
+def _create_entries_table(conn: sqlite3.Connection) -> None:
     # ``id`` is SQLite's rowid, so it grows with each entry: the order they were logged.
     # The two CHECKs put two of add_entry's rules (the effort's range, and an entry
     # not being empty) in the file itself, for any other writer; the rest are
-    # add_entry's alone.
+    # add_entry's alone. Version 1 created this same table.
     conn.execute(
         f"""
         CREATE TABLE journal_entries (
@@ -206,35 +261,47 @@ def _create_if_new(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    # PRAGMA takes no ? placeholder; the version is our own integer constant. Setting
-    # user_version inside a transaction commits or rolls back with it.
-    conn.execute(f"PRAGMA user_version = {JOURNAL_SCHEMA_VERSION}")
+
+
+def _create_videos_table(conn: sqlite3.Connection) -> None:
+    # One row per video, keyed by its YouTube id; the text is as YouTube gave it.
+    conn.execute(
+        """
+        CREATE TABLE videos (
+            video_id     TEXT PRIMARY KEY,
+            title        TEXT NOT NULL,
+            channel      TEXT NOT NULL,
+            description  TEXT NOT NULL
+        )
+        """
+    )
 
 
 def connect_read_only(path: str | PathLike[str]) -> sqlite3.Connection:
     """Open the existing journal at ``path`` for reading only.
 
     It opens the file with ``db.open_read_only``, so SQLite refuses every write and a
-    missing ``path`` is not created.
+    missing ``path`` is not created. A journal still at version 1, which this
+    connection cannot upgrade, is read as it is: its entries, and no video details.
 
     Raises, after closing the connection:
     - ``FileNotFoundError`` when there is nothing to read, so nothing was ever
       logged: no file at ``path``, or an empty journal (one never set up, as a first
       log that stopped part-way leaves; see ``_set_up``);
-    - ``JournalVersionError`` when the file records another version than
-      ``JOURNAL_SCHEMA_VERSION`` and is not empty;
+    - ``JournalVersionError`` for a file that is neither empty nor a journal at
+      version 1 or the current version (see ``connect_for_writing``);
     - ``sqlite3.DatabaseError`` when the file is not a SQLite database.
     """
-    conn, found = open_read_only(path)
-    if found == JOURNAL_SCHEMA_VERSION:
-        return conn
+    conn, _ = open_read_only(path)
     try:
-        empty = _is_empty(conn, found)
-    finally:
+        found = _checked_version(conn)
+    except BaseException:
         conn.close()
-    if empty:
+        raise
+    if found == 0:
+        conn.close()
         raise FileNotFoundError(f"the journal at {path} is empty: nothing was logged")
-    raise JournalVersionError(found, JOURNAL_SCHEMA_VERSION)
+    return conn
 
 
 def add_entry(conn: sqlite3.Connection, entry: JournalEntry, *, today: date) -> None:
@@ -339,3 +406,46 @@ def entries_between(
         )
         for session_date, logged_utc, effort, note, video_url, session_id in rows
     ]
+
+
+def add_video(conn: sqlite3.Connection, video: VideoDetails) -> None:
+    """Keep ``video``'s details, unless a video with its id is kept already: then the
+    kept details stand, as rows are never changed. Commits.
+
+    Precondition: ``conn`` came from ``connect_for_writing``, and ``video`` from
+    ``youtube.fetch_video_details``.
+
+    Postcondition: ``stored_videos(conn, [video.video_id])`` holds a row for it:
+    ``video`` itself, unless one was kept earlier.
+    """
+    conn.execute(
+        "INSERT INTO videos (video_id, title, channel, description) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT (video_id) DO NOTHING",
+        (video.video_id, video.title, video.channel, video.description),
+    )
+    conn.commit()
+
+
+def stored_videos(conn: sqlite3.Connection, video_ids: Iterable[str]) -> dict[str, VideoDetails]:
+    """The kept details of the videos in ``video_ids``, keyed by id. A video whose
+    details were never kept (its lookup failed, or it was never looked up) is left
+    out, so the result may be empty; so is everything from a journal still at
+    version 1, which has no videos table yet.
+
+    ``conn`` may come from either ``connect_for_writing`` or ``connect_read_only``.
+    """
+    wanted = sorted(set(video_ids))
+    if not wanted or _version(conn) == _VERSION_BEFORE_VIDEOS:
+        return {}
+    placeholders = ", ".join("?" * len(wanted))
+    rows = conn.execute(
+        "SELECT video_id, title, channel, description FROM videos"
+        f" WHERE video_id IN ({placeholders})",
+        wanted,
+    ).fetchall()
+    return {
+        video_id: VideoDetails(
+            video_id=video_id, title=title, channel=channel, description=description
+        )
+        for video_id, title, channel, description in rows
+    }

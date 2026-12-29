@@ -150,7 +150,8 @@ def open_read_only(path: str | PathLike[str]) -> tuple[sqlite3.Connection, int]:
     unjudged.
 
     This is the shared half of ``connect_read_only`` and ``journal.connect_read_only``,
-    each of which refuses any version but its own. Call one of those instead.
+    each of which judges the version for its own file (the journal also reads its
+    older version 1). Call one of those instead.
 
     Postconditions:
     - SQLite refuses every write to the database. ``mode=ro`` covers the main file

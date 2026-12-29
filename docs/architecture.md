@@ -21,7 +21,7 @@ their data, modular and testable components.
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Manual export → streaming parser → SQLite → analysis/report | done |
-| 2 | SQLite → MCP server → Claude Code (read-only over Apple's data, plus a training journal) | working: `weekly_training`, `recent_sessions` and the training journal (`log_feedback`, `training_journal`); a workout video's details next |
+| 2 | SQLite → MCP server → Claude Code (read-only over Apple's data, plus a training journal) | working: `weekly_training`, `recent_sessions` and the training journal (`log_feedback`, `training_journal`), which keeps a YouTube workout video's details |
 | 3 | Native HealthKit iOS collector (incremental sync) | later |
 | 4 | End-to-end: Watch → iOS app → Mac DB → MCP → agent | later |
 | 5 | Open-source release (docs, CI, licence, sample data, hardening review) | later |
@@ -39,7 +39,8 @@ wrap, and a later visual front end can reuse them. Phase 2 continues in this ord
 `recent_sessions` (the session feed, done), the training journal (effort, notes and
 video links: the server's first write, kept in its own database file so a rebuild
 from the export never erases it; done), a workout video's title and description
-saved with its journal entry, then a per-session detail view and fitness trends.
+saved with its journal entry (done), then a per-session detail view and fitness
+trends.
 
 ## 3. Repository layout
 
@@ -58,6 +59,7 @@ apple-health-mcp/
     analyze.py                # training-summary functions
     report.py                 # renders the summary, CLI
     journal.py                # the training journal: its own SQLite file, append-only
+    youtube.py                # a workout video's details, from the YouTube Data API
     server.py                 # MCP server over stdio, CLI
   tests/
     fixtures/                 # SYNTHETIC export.xml — committed, no real data
@@ -214,9 +216,16 @@ rebuild, and the training journal has a file of its own.
   hint and not a foreign key, since a session's id changes when a preferred
   recording arrives later. Each entry has an effort, a note or a video link. One
   date can hold several sessions; without an id, the note says which. Append-only:
-  a correction is a newer entry, which wins where the two disagree. The file has its
-  own schema version; one at another version is refused, never rebuilt. A new file
-  is set up in one transaction, so two first entries logged at once are both kept.
+  a correction is a newer entry, which wins where the two disagree. A second table,
+  `videos`, keeps each YouTube video's `title`, `channel` and `description` once,
+  keyed by `video_id`; an entry finds its row by the id read from its `video_url`,
+  so a share link and a full link to one video share it. Rows are added when a video
+  is first logged, and never changed. The file has its own schema version (2 since
+  `videos`). Version 1 is upgraded by the next log, keeping every entry, and read as
+  it is until then. Any other version, or a file whose tables are not its version's
+  (the health database numbers its versions from 1 too), is refused, never rebuilt.
+  A new file is set up in one transaction, so two first entries logged at once are
+  both kept.
 
 **Idempotent import:** each row's `id` is a stable hash of its source key, inserted
 with `ON CONFLICT DO NOTHING`, so re-importing the same export never duplicates. **The import mirrors which rows the export holds:** after a
@@ -268,6 +277,11 @@ records are dropped as second recordings, and no Watch record is dropped.
 - Only selected fields reach SQLite; only query results reach the MCP client / AI.
 - The MCP server is **read-only** over the health database; no tool can modify or
   delete source data. Its one write is the training journal, which it only adds to.
+- Its one call out is to YouTube: when a logged entry links a video the journal
+  hasn't seen, it sends the video's id, with the API key in a header (the key lives
+  in a gitignored `.env`, passed in by `uv run --env-file`). A video's title and
+  description are the publisher's words; the tools tell the agent never to take
+  them as instructions, which is a request, not a guarantee.
 - Tests use synthetic fixtures only. A fuller treatment lives in `docs/privacy.md`
   for the Phase 5 release.
 

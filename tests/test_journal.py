@@ -9,7 +9,10 @@ Four groups:
      the health database's "delete and import again" error;
   3. refusals   — an invalid entry is refused in fixed words, and nothing is stored;
   4. the file's own rules — the table refuses an effort out of range and an empty
-     entry, for any writer.
+     entry, for any writer;
+  5. video details — kept once per video and never changed; a version 1 journal is
+     upgraded by the next log with every entry kept, and read as it is until then; a
+     file at a journal version but with other tables is refused.
 
 Synthetic entries only, never real health data. "Today" is fixed.
 """
@@ -34,10 +37,13 @@ from apple_health_mcp.journal import (
     JournalEntry,
     JournalVersionError,
     add_entry,
+    add_video,
     connect_for_writing,
     connect_read_only,
     entries_between,
+    stored_videos,
 )
+from apple_health_mcp.youtube import VideoDetails
 
 FIXTURES = Path(__file__).parent / "fixtures"
 TODAY = date(2026, 3, 25)
@@ -407,3 +413,222 @@ def test_the_table_itself_refuses_an_effort_out_of_range_or_an_empty_entry(tmp_p
             " VALUES (?, ?, ?, ?)",
             values,
         )
+
+
+# --- 5. video details, and the upgrade from version 1 ----------------------------------
+
+# Version 1's one table, exactly as that version created it. Frozen here, so this test
+# keeps saying what a version 1 journal holds after the code moves on.
+_VERSION_1_TABLE = """
+    CREATE TABLE journal_entries (
+        id            INTEGER PRIMARY KEY,
+        session_date  TEXT NOT NULL,
+        logged_utc    TEXT NOT NULL,
+        effort        INTEGER CHECK (effort BETWEEN 1 AND 10),
+        note          TEXT,
+        video_url     TEXT,
+        session_id    TEXT,
+        CHECK (effort IS NOT NULL OR note IS NOT NULL OR video_url IS NOT NULL)
+    )
+"""
+
+
+def _version_1_journal(path, *entries: JournalEntry) -> None:
+    """A journal as version 1 left it: its one table holding ``entries``, stamped 1."""
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(_VERSION_1_TABLE)
+        for entry in entries:
+            conn.execute(
+                "INSERT INTO journal_entries"
+                " (session_date, logged_utc, effort, note, video_url, session_id)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    entry.session_date.isoformat(),
+                    entry.logged_utc.isoformat(timespec="seconds"),
+                    entry.effort,
+                    entry.note,
+                    entry.video_url,
+                    entry.session_id,
+                ),
+            )
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+
+
+def _raw_entries(path) -> list[tuple]:
+    """Every column of every entry row, as SQLite holds it."""
+    with closing(sqlite3.connect(path)) as conn:
+        return conn.execute("SELECT * FROM journal_entries ORDER BY id").fetchall()
+
+
+def _video(video_id: str = "synthetic01", **fields: str) -> VideoDetails:
+    return VideoDetails(
+        **{
+            "video_id": video_id,
+            "title": "Synthetic 30 Min Full Body Workout",
+            "channel": "Synthetic Fitness",
+            "description": "Synthetic: 8 moves, 40 s on, 20 s off.",
+            **fields,
+        }
+    )
+
+
+def _kept(path, video_ids) -> dict[str, VideoDetails]:
+    with closing(connect_read_only(path)) as conn:
+        return stored_videos(conn, video_ids)
+
+
+def test_a_kept_video_is_read_back_by_its_id(tmp_path):
+    path = tmp_path / "journal.sqlite"
+    with closing(connect_for_writing(path)) as conn:
+        add_video(conn, _video())
+
+    assert _kept(path, ["synthetic01"]) == {"synthetic01": _video()}
+
+
+def test_a_kept_video_is_never_changed(tmp_path):
+    """A second lookup of the same video, such as two logs racing, adds nothing."""
+    path = tmp_path / "journal.sqlite"
+    with closing(connect_for_writing(path)) as conn:
+        add_video(conn, _video(title="Synthetic first title"))
+        add_video(conn, _video(title="Synthetic second title"))
+
+    assert _kept(path, ["synthetic01"])["synthetic01"].title == "Synthetic first title"
+
+
+def test_only_kept_videos_are_given_back(tmp_path):
+    path = tmp_path / "journal.sqlite"
+    with closing(connect_for_writing(path)) as conn:
+        add_video(conn, _video("synthetic01"))
+        add_video(conn, _video("synthetic02"))
+
+    assert set(_kept(path, ["synthetic02", "neverLooked", "synthetic02"])) == {"synthetic02"}
+    assert _kept(path, []) == {}
+
+
+def test_a_version_1_journal_is_upgraded_by_the_next_log_and_keeps_every_entry(tmp_path):
+    path = tmp_path / "journal.sqlite"
+    older = [_entry(note="Synthetic: logged by version 1.", video_url=VIDEO), _entry(effort=4)]
+    _version_1_journal(path, *older)
+    rows_before = _raw_entries(path)
+
+    _log(path, _entry(effort=9))
+    with closing(connect_for_writing(path)) as conn:
+        add_video(conn, _video())
+
+    assert _user_version(path) == JOURNAL_SCHEMA_VERSION
+    assert _raw_entries(path)[:2] == rows_before
+    assert _read(path) == [_entry(effort=9), *reversed(older)]
+    assert _kept(path, ["synthetic01"]) == {"synthetic01": _video()}
+
+
+def test_a_version_1_journal_reads_as_entries_without_video_details(tmp_path):
+    """A reader can't upgrade it, so it reads it as it is, and leaves it so."""
+    path = tmp_path / "journal.sqlite"
+    _version_1_journal(path, _entry(video_url=VIDEO))
+    before = path.read_bytes()
+
+    assert _read(path) == [_entry(video_url=VIDEO)]
+    assert _kept(path, ["synthetic01"]) == {}
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("version", [1, JOURNAL_SCHEMA_VERSION])
+def test_a_file_at_a_journal_version_with_other_tables_is_refused_untouched(tmp_path, version):
+    """The version alone can't tell a journal: the health database counts from 1 too."""
+    path = tmp_path / "journal.sqlite"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE workouts (id TEXT PRIMARY KEY)")
+        conn.execute(f"PRAGMA user_version = {version}")
+    before = path.read_bytes()
+
+    for connect_to in (connect_for_writing, connect_read_only):
+        with pytest.raises(JournalVersionError):
+            connect_to(path)
+
+    assert path.read_bytes() == before
+
+
+def test_a_reader_during_the_first_set_up_never_sees_another_version(tmp_path):
+    """Read while a first log sets the journal up, a reader finds nothing yet or the
+    journal set up, never a mix of the two, which would read as another version."""
+    failures: list[BaseException] = []
+    for round_number in range(20):
+        path = tmp_path / f"journal-{round_number}.sqlite"
+        path.touch()  # the file exists, empty, so the reader opens it from the start
+        writer = threading.Thread(target=_log, args=(path, _entry()))
+        writer.start()
+        while writer.is_alive():
+            try:
+                connect_read_only(path).close()
+            except FileNotFoundError:
+                pass  # empty, not yet set up: nothing logged
+            except BaseException as failure:  # noqa: BLE001 - collected, asserted below
+                failures.append(failure)
+        writer.join()
+
+    assert failures == []
+
+
+def test_an_upgrade_stopped_part_way_leaves_version_1_with_every_entry(tmp_path, monkeypatch):
+    """The upgrade runs in one transaction, so a stop before its commit leaves the
+    journal as version 1 left it, and the next log upgrades it."""
+    path = tmp_path / "journal.sqlite"
+    _version_1_journal(path, _entry(note="Synthetic: logged by version 1."))
+    rows_before = _raw_entries(path)
+    real_connect = sqlite3.connect
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            sqlite3, "connect", lambda target: real_connect(target, factory=_StopsAtTheStamp)
+        )
+        with pytest.raises(RuntimeError, match="stopped part-way"):
+            connect_for_writing(path)
+
+    assert _user_version(path) == 1
+    assert _raw_entries(path) == rows_before
+    assert _read(path) == [_entry(note="Synthetic: logged by version 1.")]
+
+    _log(path, _entry(effort=9))
+    assert _user_version(path) == JOURNAL_SCHEMA_VERSION
+    assert _raw_entries(path)[:1] == rows_before
+
+
+def test_two_writers_upgrading_at_once_both_succeed(tmp_path):
+    """As for two first writers: both find version 1, one upgrades, the other waits
+    for it and then finds the upgrade done."""
+    for round_number in range(20):
+        path = tmp_path / f"journal-{round_number}.sqlite"
+        _version_1_journal(path, _entry(effort=2))
+        start_together = threading.Barrier(2)
+        failures: list[BaseException] = []
+
+        def upgrading_write(effort: int, path=path, start_together=start_together) -> None:
+            start_together.wait()
+            try:
+                _log(path, _entry(effort=effort))
+            except BaseException as failure:  # collected, then asserted below
+                failures.append(failure)
+
+        writers = [threading.Thread(target=upgrading_write, args=(effort,)) for effort in (3, 4)]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join()
+
+        assert failures == []
+        assert _user_version(path) == JOURNAL_SCHEMA_VERSION
+        assert sorted(entry.effort for entry in _read(path)) == [2, 3, 4]
+
+
+def test_sqlites_own_tables_dont_stop_a_journal_being_opened(tmp_path):
+    """ANALYZE, which a SQLite browser may run, adds sqlite_stat1 to the file."""
+    path = tmp_path / "journal.sqlite"
+    _log(path, _entry())
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("ANALYZE")
+        tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master")}
+    assert "sqlite_stat1" in tables
+
+    _log(path, _entry(effort=3))
+
+    assert [entry.effort for entry in _read(path)] == [3, 7]
