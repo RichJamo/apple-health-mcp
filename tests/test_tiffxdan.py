@@ -90,6 +90,8 @@ def site() -> Iterator[tuple[str, dict]]:
     [
         [_video()],
         [[_video(), {"@type": "BreadcrumbList"}]],  # a list, as the real page has
+        [{"@type": "WebPage", "video": _video()}],  # nested in another object
+        [_video(**{"@type": ["VideoObject", "CreativeWork"]})],  # @type as a list
         [{"@graph": [{"@type": "WebPage"}, _video()]}],
         [_video(embed="", contentUrl="https://youtu.be/synthetic01")],
         ["not json at all", _video()],  # a broken block is passed over

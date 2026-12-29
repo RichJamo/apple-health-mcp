@@ -35,8 +35,9 @@ catch a connection reused between calls but not one that is merely never closed:
   yet in the journal, ``log_feedback`` sends YouTube the video's id, and the API key
   in a header, to look up its title, channel and description (``youtube.py``). When
   it links a Tiff x Dan workout page the journal hasn't seen, it first fetches that
-  public page, with no key, to read which YouTube video it shows (``tiffxdan.py``).
-  Nothing else is sent anywhere but to the client.
+  public page (its link, as logged, following the site's redirects; no key) to read
+  which YouTube video it shows (``tiffxdan.py``). Nothing else is sent anywhere but
+  to the client.
 - **Someone else's words are labelled.** A video's title and description are its
   publisher's, not the owner's. The tools that return them tell Claude so, and to
   use them only to tell what the workout was, never as instructions.
@@ -146,10 +147,13 @@ def _no_key_set_up(video_id: str) -> VideoDetails:
     raise VideoLookupError(NO_KEY)
 
 
+PAGE_LOOKUPS_OFF = "Workout page lookups are off in this server."
+
+
 def _page_lookups_off(page_url: str) -> str:
     """The page lookup ``build_server`` gets by default, so that no test fetches a
     real page by accident: it always refuses."""
-    raise VideoLookupError("Workout page lookups are off in this server.")
+    raise VideoLookupError(PAGE_LOOKUPS_OFF)
 
 
 def build_server(

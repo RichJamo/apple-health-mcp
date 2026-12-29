@@ -6,9 +6,14 @@ with a ``VideoObject`` whose ``embedUrl`` is the workout's YouTube video. This m
 fetches the page and reads that id; ``youtube.py`` then looks the video up as for any
 YouTube link.
 
-**A second call out.** It sends tiffxdan.com a plain request for that one public page:
-no key, no health data, no journal entry. The site's robots.txt allows it (checked
-2026-12-29).
+Seen on the real pages, 2026-12-29: a top-level JSON-LD list holding a
+``VideoObject`` (with ``embedUrl`` ``https://www.youtube.com/embed/<id>``) and a
+``BreadcrumbList``; pages of about 90 KB; robots.txt ``User-agent: * / Allow: /``.
+The parser also finds a ``VideoObject`` nested deeper, in case the layout changes.
+
+**A second call out.** It sends tiffxdan.com a plain request for that one public page,
+following the site's redirects: the page's link, as logged, and nothing else (no
+key, no health data).
 
 Public API:
 - ``is_workout_page(url)``                -> whether ``url`` is a Tiff x Dan workout page
@@ -104,11 +109,14 @@ def _video_id_in(html: str) -> str:
 
 
 def _video_objects(data: object) -> list[dict]:
-    """Every object of ``@type`` ``VideoObject`` in a JSON-LD value: a single object,
-    a list of them, or a ``@graph``."""
+    """Every object typed ``VideoObject`` anywhere in a JSON-LD value: at the top,
+    in a list, under ``@graph``, or nested in another object's property. ``@type`` may
+    be one name or a list of names."""
     if isinstance(data, list):
         return [found for item in data for found in _video_objects(item)]
     if not isinstance(data, dict):
         return []
-    found = [data] if data.get("@type") == "VideoObject" else []
-    return found + _video_objects(data.get("@graph", []))
+    kind = data.get("@type")
+    kinds = kind if isinstance(kind, list) else [kind]
+    found = [data] if "VideoObject" in kinds else []
+    return found + [nested for value in data.values() for nested in _video_objects(value)]

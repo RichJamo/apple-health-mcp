@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from mcp import Client
 
-from apple_health_mcp.server import build_server, main
+from apple_health_mcp.server import PAGE_LOOKUPS_OFF, build_server, main
 from apple_health_mcp.tiffxdan import NO_VIDEO_ON_PAGE
 from apple_health_mcp.youtube import UNREACHABLE, VideoDetails, VideoLookupError
 
@@ -178,7 +178,7 @@ async def test_by_default_no_page_is_fetched(tmp_path):
 
     reply = json.loads(result.content[0].text)
     assert reply["video"] is None
-    assert "off" in reply["why_no_video_details"]
+    assert reply["why_no_video_details"] == PAGE_LOOKUPS_OFF
 
 
 def test_main_fetches_workout_pages(monkeypatch, tmp_path):
